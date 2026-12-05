@@ -1,7 +1,7 @@
 name: 🖥️ Web App Bug Report
 description: Report a bug or issue with the unaiverse.io web application.
-title: "[BUG][WebApp]: "
-labels: ["bug", "web-app"]
+title: "[webapp] "
+labels: ["type:bug", "area:webapp", "platform:web"]
 body:
   - type: markdown
     attributes:
