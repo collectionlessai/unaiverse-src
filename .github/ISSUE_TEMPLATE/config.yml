@@ -4,7 +4,7 @@ blank_issues_enabled: true # Disables the option to open a blank issue.
 
 contact_links:
   - name: 💬 General Questions & Discussion
-    url: https://github.com/collectionlessai/unaiverse/discussions
+    url: https://github.com/collectionlessai/unaiverse-src/discussions
     about: Please use GitHub Discussions for questions, sharing ideas, or general conversation.
 
   - name: 📚 UNaIVERSE Examples Repository

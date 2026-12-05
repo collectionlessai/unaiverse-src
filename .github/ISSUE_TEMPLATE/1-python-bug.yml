@@ -1,7 +1,7 @@
 name: 🐍 Python Library Bug Report
 description: Report a bug or issue with the `unaiverse` pip package.
-title: "[BUG][Python]: "
-labels: ["bug", "python-library"]
+title: "[python-sdk] "
+labels: ["type:bug", "area:python-sdk"]
 body:
   - type: markdown
     attributes:
