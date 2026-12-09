@@ -1,7 +1,7 @@
 name: ✨ Feature Request
 description: Suggest an idea or enhancement for any part of UNaIVERSE.
-title: "[FEAT]: "
-labels: ["enhancement", "needs-discussion"]
+title: "[<component>] "
+labels: ["type:feature", "needs:discussion"]
 body:
   - type: dropdown
     id: area
