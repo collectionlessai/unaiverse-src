@@ -15,7 +15,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"time"
 	"unsafe"
 
 	"github.com/libp2p/go-libp2p/core/network"
@@ -113,8 +112,9 @@ func sendSessionFrame(ni *NodeInstance, pid peer.ID, protocolID string, payload 
 	// the FIN nor the close to be read on the other side, and both can wait on the peer. On
 	// yamux the FIN queues like a frame, with no deadline. The stream was negotiated lazily,
 	// and its Close first reads the peer's answer to the protocol proposal (go-multistream's
-	// lazyClientConn), which a peer that stopped answering never gives: the read deadline
-	// lets that read end, and the stream be given back, even then.
+	// lazyClientConn), which a peer that stopped answering never gives: go-libp2p bounds that
+	// read with a deadline of its own (DefaultNegotiationTimeout, 10 s), so the stream is
+	// given back even then.
 	go func() {
 		if err := s.CloseWrite(); err != nil {
 			logger.Warnf("[GO] ⚠️ Instance %d: SendOnProtocol CloseWrite to %s on %s failed: %v\n", ni.instanceIndex, pid, protocolID, err)
@@ -124,7 +124,6 @@ func sendSessionFrame(ni *NodeInstance, pid peer.ID, protocolID string, payload 
 		// after frame, until the limit of streams per protocol and peer (128 or so): no Session
 		// frame can then be sent to that peer, and its Session is lost (about 20 minutes of
 		// keep-alives). Close after CloseWrite does not reset: the frame still goes through.
-		_ = s.SetReadDeadline(time.Now().Add(SessionSendTimeout))
 		_ = s.Close()
 	}()
 

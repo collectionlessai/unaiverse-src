@@ -15,6 +15,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/libp2p/go-libp2p/core/test"
+	basichost "github.com/libp2p/go-libp2p/p2p/host/basic"
 	ma "github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
 )
@@ -160,8 +161,9 @@ func TestSessionSendBoundsTheWrite(t *testing.T) {
 
 // A peer that took the connection and the stream, and then stops answering (a process frozen after its last frame)
 // never answers the multistream proposal of the stream. The send must not wait for that answer: the caller gets the
-// send back within its budget, and the stream is still given back to the resource manager once the answer is given
-// up. The peer's protocols are known here, as they always are after identify, so the stream is negotiated lazily.
+// send back within its budget, and the stream is still given back to the resource manager once go-libp2p gives up the
+// answer, after its negotiation timeout. The peer's protocols are known here, as they always are after identify, so
+// the stream is negotiated lazily.
 func TestSessionSendDoesNotWaitForAPeerThatNeverAnswersTheStream(t *testing.T) {
 	for _, listen := range []string{"/ip4/127.0.0.1/udp/0/quic-v1", "/ip4/127.0.0.1/tcp/0"} {
 		t.Run(listen, func(t *testing.T) {
@@ -209,12 +211,12 @@ func TestSessionSendDoesNotWaitForAPeerThatNeverAnswersTheStream(t *testing.T) {
 				t.Fatalf("the send returned after %v: it waited for the peer's answer", elapsed)
 			}
 			_, out := openStreamsTo(t, sender, receiver.ID())
-			for end := time.Now().Add(SessionSendTimeout + sessionSendSlack); out > 0 && time.Now().Before(end); {
+			for end := time.Now().Add(basichost.DefaultNegotiationTimeout + sessionSendSlack); out > 0 && time.Now().Before(end); {
 				time.Sleep(50 * time.Millisecond)
 				_, out = openStreamsTo(t, sender, receiver.ID())
 			}
 			if out > 0 {
-				t.Fatalf("%d outbound streams still counted after the budget of the send", out)
+				t.Fatalf("%d outbound streams still counted after go-libp2p's negotiation timeout", out)
 			}
 		})
 	}
