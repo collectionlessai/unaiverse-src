@@ -147,11 +147,9 @@ const ProbeMaintainInterval = 2 * time.Minute
 // quarter of a second; the Python node waits for it in its main loop.
 const RelayReservationTimeout = 10 * time.Second
 
-// AutoRelayBackoff is how long AutoRelay leaves a relay alone after an attempt to reserve
-// on it. The library counts the successful attempts too, and its default is one hour: with
-// two static relays a node that lost its relay twice within the hour stayed without one
-// until the hour was over. The relays are ours and static, so the backoff only spaces the
-// retries toward the same relay.
+// AutoRelayBackoff is how long AutoRelay leaves a relay alone after a failed attempt to
+// reserve on it (the library's default is one hour). The relays are ours and static, so the
+// backoff only spaces the retries toward the same relay.
 const AutoRelayBackoff = time.Minute
 
 // SessionSendTimeout bounds the send of one Session frame: the dial when there is no

@@ -51,8 +51,8 @@ class GoBuildExt(build_ext):
             ldflags = f"-s -w -X main.buildSourceHash={unailib_source.source_hash(GO_DIR)}"
 
             # Exactly the toolchain go.mod declares (Go fetches it if the local one differs): with the default
-            # GOTOOLCHAIN=auto a newer local Go would win, and Go 1.26 builds a library whose quic-go v0.54
-            # panics at the first QUIC handshake
+            # GOTOOLCHAIN=auto a newer local Go would win, one the quic-go of go.mod was never tested with (Go 1.26
+            # with quic-go v0.54 built a library that panicked at the first QUIC handshake)
             toolchain = f"go{unailib_source.go_version(GO_DIR)}"
             print(f"--- Building the Go library into {dest} with {toolchain} ---")
             subprocess.run(['go', 'build', '-buildmode=c-shared', '-ldflags', ldflags, '-o', str(dest), '.'],
