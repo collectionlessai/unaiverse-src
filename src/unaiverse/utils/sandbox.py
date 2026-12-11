@@ -32,9 +32,9 @@ FROM python:3.12-slim-bookworm
 # Installing Go compiler
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential curl git
 RUN rm -rf /var/lib/apt/lists/*
-RUN ARCH=$(dpkg --print-architecture) && curl -LO https://go.dev/dl/go1.24.5.linux-${ARCH}.tar.gz
-RUN ARCH=$(dpkg --print-architecture) && tar -C /usr/local -xzf go1.24.5.linux-${ARCH}.tar.gz
-RUN ARCH=$(dpkg --print-architecture) && rm go1.24.5.linux-${ARCH}.tar.gz
+RUN ARCH=$(dpkg --print-architecture) && curl -LO https://go.dev/dl/go1.26.12.linux-${ARCH}.tar.gz
+RUN ARCH=$(dpkg --print-architecture) && tar -C /usr/local -xzf go1.26.12.linux-${ARCH}.tar.gz
+RUN ARCH=$(dpkg --print-architecture) && rm go1.26.12.linux-${ARCH}.tar.gz
 
 # Set Go environment variables
 ENV PATH="/usr/local/go/bin:${PATH}"
