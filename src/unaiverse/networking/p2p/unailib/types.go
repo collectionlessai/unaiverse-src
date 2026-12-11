@@ -14,6 +14,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/gologshim"
 	ping "github.com/libp2p/go-libp2p/p2p/protocol/ping"
 	ma "github.com/multiformats/go-multiaddr"
 	pwebrtc "github.com/pion/webrtc/v4"
@@ -264,6 +265,12 @@ const popBinaryMagic byte = 0xB1
 
 // --- Create a package-level logger ---
 var logger = golog.Logger("unailib")
+
+// go-libp2p logs through slog since v0.44: handing its loggers to go-log puts them under the levels and
+// the output that InitializeLibrary and GOLOG_OUTPUT set, as before
+func init() {
+	gologshim.SetDefaultHandler(golog.SlogHandler())
+}
 
 // p2p-forge creates its logger when the certificate manager is built, after
 // InitializeLibrary has set the levels: naming it here lets the log configuration reach it.

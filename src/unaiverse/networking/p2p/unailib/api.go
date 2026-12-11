@@ -78,7 +78,9 @@ func InitializeLibrary(
 	if override := os.Getenv("UNAIVERSE_GOLOG_CONFIG"); override != "" {
 		configStr = override
 	}
-	golog.SetAllLoggers(golog.LevelFatal)
+	// Fatal for every logger, the ones registered later included: go-libp2p's loggers register at their first
+	// line, and SetAllLoggers reaches only the loggers that exist already
+	_ = golog.SetLogLevel("*", "fatal")
 	if configStr != "" {
 		var logLevels map[string]string
 		if err := json.Unmarshal([]byte(configStr), &logLevels); err != nil {
