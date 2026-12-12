@@ -784,7 +784,7 @@ class Agent(AgentBasics):
 
         if disconnect_too:
 
-            # Graceful disengage: carry WORLD_DISENGAGEMENT so __purge GOAWAYs the Session
+            # Graceful disengage: carry WORLD_DISENGAGEMENT so purge GOAWAYs the Session
             # and the remote sees Session.Closed instead of timing out via liveness (the
             # transport falls with the deferred settlement cut, after the farewell).
             await self.node_purge_fcn(_requester, reason=WORLD_DISENGAGEMENT)

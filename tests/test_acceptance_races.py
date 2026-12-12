@@ -85,7 +85,7 @@ def test_a_purge_during_an_action_drops_the_link_now_and_the_agent_entry_at_the_
         """
         node, conn, release, start = _node()
         await start()
-        await node._Node__purge(PEER, reason=None)
+        await node.purge(PEER, reason=None)
         during = (list(conn.removed_calls), list(node.hosted.removed), PEER in node.hosted.all_agents)
         release.set()
         await node._tick_task

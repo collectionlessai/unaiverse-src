@@ -18,8 +18,7 @@ already ended.
 Everything here is pure in-process object manipulation: no libp2p, no
 SessionManager, no transport. The raw coroutines are driven via
 ``Agent.disengage.__wrapped__`` (the @action wrapper swallows exceptions and
-resolves agent refs, both unwanted here) and via the name-mangled
-``Node._Node__purge`` bound to a fake node.
+resolves agent refs, both unwanted here) and via ``Node.purge`` bound to a fake node.
 """
 import asyncio
 from types import SimpleNamespace
@@ -37,9 +36,9 @@ pytestmark = pytest.mark.unit
 PEER = "peer-engaged-id"
 OTHER = "peer-other-id"
 
-# Raw coroutine bodies, bypassing the @action wrapper / name mangling.
+# Raw coroutine bodies, bypassing the @action wrapper.
 _disengage = Agent.disengage.__wrapped__
-_purge = getattr(Node, "_Node__purge")
+_purge = Node.purge
 
 
 def _run(coro):

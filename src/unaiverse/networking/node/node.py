@@ -41,6 +41,7 @@ from unaiverse.networking.p2p import P2P, P2PError
 from unaiverse.streams.dataprops import FileContainer
 from unaiverse.networking.node.connpool import NodeConn
 from unaiverse.networking.node.profile import NodeProfile
+from unaiverse.networking.node.inspector import Inspector
 from unaiverse.networking.node.tokens import TokenVerifier
 from unaiverse.streams.streams import DataProps, BufferedStream
 from unaiverse.custom import Custom, GenException, RootServerError
@@ -296,11 +297,8 @@ class Node:
         self.first = True
         self.stop_requested = False
 
-        # Inspector related
-        self.inspector_activated = False
-        self.inspector_peer_id = None
-        self.__inspector_cache = {"behav": None, "known_streams_count": 0, "all_agents_count": 0}
-        self.__inspector_told_to_pause = False
+        # The inspector of the owner, which watches and steers this node (see inspector.py)
+        self.inspector = Inspector(self)
 
         # The public peers of the control sessions opened by our inspector (tmp_inspector in its offer, see
         # _session_decision_hook): they are not agents of this node and only their INSPECT_* messages are read
@@ -556,7 +554,7 @@ class Node:
         # legacy "agents waiting for ack" queue (never read by the hosted entity);
         # the Session FSM owns that state now, so we pass an empty placeholder.
         self.hosted.set_node_info(self.conn, self.profile, self.ask_to_get_in_touch,
-                                  self.__purge, self.node_identity_dir)
+                                  self.purge, self.node_identity_dir)
 
         # World only: optionally declare where this world's code lives (a GitHub repo
         # and commit) so the root can attest its digest, and post the role FSMs for the
@@ -1089,7 +1087,7 @@ class Node:
         if (self.node_type is Node.WORLD and
                 self.conn.get_role(peer_id) & Agent.ROLE_WORLD_AGENT == Agent.ROLE_WORLD_AGENT):
             reason = WORLD_DISENGAGEMENT
-        await self.__purge(peer_id, reason=reason)
+        await self.purge(peer_id, reason=reason)
 
     async def leave_world(self) -> None:
         """Leave the world we are currently in, if any. (async)
@@ -1100,7 +1098,7 @@ class Node:
         world-departure domain flow that used to live, inverted, inside the per-peer
         ``leave`` god-method:
 
-          * GOAWAY + drop the world host (``__purge`` with WORLD_DISENGAGEMENT);
+          * GOAWAY + drop the world host (``purge`` with WORLD_DISENGAGEMENT);
           * clear the world roster and point pool routing away from the host (``set_world(None)``);
           * drop every remaining in-world agent (``remove_all_world_agents``);
           * clear the world fields of the profile (the persisted mirror);
@@ -1126,7 +1124,7 @@ class Node:
         # GOAWAY the world host and drop its connection (so the remote sees Session.Closed,
         # not Lost). remove_all_world_agents below GOAWAY-closes the other world agents the
         # same way, so none of them re-dials us back into a world we are leaving.
-        await self.__purge(host, reason=WORLD_DISENGAGEMENT)
+        await self.purge(host, reason=WORLD_DISENGAGEMENT)
 
         # Clearing world-related lists in the connection manager (to avoid world agents
         # reconnecting) and pointing pool routing away from the host.
@@ -1622,7 +1620,7 @@ class Node:
                                     await self.leave_world()
                                 connected_peer_ids = list(self.agent.all_agents.keys())
                                 for peer_id in connected_peer_ids:
-                                    await self.__purge(peer_id, reason=self._shutdown_reason_for(peer_id))
+                                    await self.purge(peer_id, reason=self._shutdown_reason_for(peer_id))
                             elif msg.lower() == "/leave":
                                 if self.agent.in_world():
                                     await self.leave_world()
@@ -1775,11 +1773,11 @@ class Node:
                             log.error(f"Error while saving stats to disk [{e}]")
 
                 # Taking to the inspector (which may have left during this very cycle)
-                self._drop_inspector_if_gone()
-                if (self.inspector_activated and
+                self.inspector.drop_if_gone()
+                if (self.inspector.activated and
                         clock.get_time() - last_inspector_status_time >= Custom.SEND_INSPECTOR_STATUS_EVERY):
                     last_inspector_status_time = clock.get_time()
-                    await self.__send_to_inspector()
+                    await self.inspector.send_status()
 
             def _run_hook() -> None:
                 """Calls the user callback of the run, once per tick."""
@@ -2003,7 +2001,7 @@ class Node:
             connected_peer_ids = []
         for peer_id in connected_peer_ids:
             try:
-                await self.__purge(peer_id, reason=self._shutdown_reason_for(peer_id))
+                await self.purge(peer_id, reason=self._shutdown_reason_for(peer_id))
             except Exception as e:
                 log.error(f"Error purging a peer on shutdown: {e}")
 
@@ -2094,6 +2092,41 @@ class Node:
                 started = False
             await self._dispatch_session_event(ev)
         return started
+
+    async def purge(self, peer_id: str, reason: int | None = None,
+                    settled: bool = False) -> None:
+        """Tear a peer down: drop its relation at the Coordinator and remove it from
+        the hosted entity. (async)
+
+        The teardown is Session-driven, the Connection is not visible here, and the
+        transport is never severed under a farewell: ``conn.drop_peer`` dispatches on
+        the Session state (see SessionManager.drop). With a ``reason`` on a live
+        established Session it only GOAWAY-closes — the remote really does observe
+        Session.Closed now, because the transport falls with the deferred settlement
+        cut, after the ACK — while a purge of a mid-handshake, KNOWN or sessionless
+        peer aborts/severs inline. With ``reason=None`` it reacts to a Session that
+        already ended (the terminal-event dispatch, the polled non-grace transport
+        drop): the SM has already settled it, so the drop is the tearing-down no-op
+        and only the pool evict + hosted removal remain. The frequent double-purge
+        is idempotent for the same reason. The events drop_peer returns are
+        dispatched before the hosted removal.
+
+        Args:
+            peer_id: The peer ID of the node to purge.
+            reason: Optional ReasonCode; when set and the Session is closable, it is
+                GOAWAY-closed with this reason (inside drop_peer).
+            settled: True for the reckoning of an already-settled end (the terminal
+                dispatch, the polled transport drop): pools + hosted only, the SM is
+                never touched — see NodeConn.drop_peer.
+        """
+        for ev in await self.conn.drop_peer(peer_id, reason, settled=settled):
+            await self._dispatch_session_event(ev)
+
+        # The next Session of this peer is a control session only if its offer asks again
+        self.inspector_session_peers.discard(peer_id)
+
+        # The hosted side at the tick boundary when a tick is running (inline from inside an action, see _agent_op)
+        await self._agent_op(lambda: self.hosted.remove_agent(peer_id))
 
     @staticmethod
     def _outstanding_legal_documents(data: Any) -> str:
@@ -2414,7 +2447,7 @@ class Node:
                 # Settled: the link is already gone and on_peer_disconnected above already
                 # signalled the SMs — this reckoning must not touch a Session again.
                 if not self.conn.is_in_grace(peer_id):
-                    await self.__purge(peer_id, settled=True)
+                    await self.purge(peer_id, settled=True)
 
                 # The world host dropping out of the pool is NOT where we leave/rejoin: a
                 # transport blip must ride the world Session's reconnect grace (RESUME), and
@@ -2422,7 +2455,7 @@ class Node:
                 # leaves the world and arms the rejoin. Deciding here, on the transport diff,
                 # would tear the world down on a brief blip and skip the grace entirely.
         # Checking if the inspector disconnected
-        self._drop_inspector_if_gone()
+        self.inspector.drop_if_gone()
 
         # Handling newly connected peers.
         # Every peer (re)appearing in the pool diff is a potential transport
@@ -2834,7 +2867,7 @@ class Node:
                     self.__apply_stream_sample(msg, interact_mode)
                 elif self.node_type is Node.WORLD:
                     log.error("Unexpected stream samples received by this world node, sent by: " + msg.sender)
-                    await self.__purge(msg.sender, reason=LOCAL_ERROR)
+                    await self.purge(msg.sender, reason=LOCAL_ERROR)
 
             # (G) got interaction request (new-style, replaces ACTION_REQUEST for new agents)
             elif msg.content_type == Msg.INTERACTION:
@@ -2864,7 +2897,7 @@ class Node:
 
                 elif self.node_type is Node.WORLD:
                     log.error("Unexpected interaction received by this world node, sent by: " + msg.sender)
-                    await self.__purge(msg.sender, reason=LOCAL_ERROR)
+                    await self.purge(msg.sender, reason=LOCAL_ERROR)
 
             # (G3) got interaction status update
             elif msg.content_type == Msg.INTERACTION_STATUS:
@@ -2928,7 +2961,7 @@ class Node:
                 elif self.node_type is Node.WORLD:
                     log.error(
                         "Unexpected request to alter the HSM received by this world node, sent by: " + msg.sender)
-                    await self.__purge(msg.sender, reason=LOCAL_ERROR)
+                    await self.purge(msg.sender, reason=LOCAL_ERROR)
 
             # (J) misc — the ping-pong *handshake* / reconnection use is REMOVED
             # (liveness is the session-level PING/PONG keep-alive in the Session;
@@ -2962,24 +2995,21 @@ class Node:
                 log.misc("Received an inspector-activation message...")
 
                 if sender_is_inspector:
-                    self.inspector_activated = True
-                    log.inspector_enabled(True)
-                    self.inspector_peer_id = msg.sender
-                    log.misc("Inspector activated")
+                    self.inspector.activate(msg.sender)
                 else:
                     log.error("Inspector-activation message was not sent by the expected inspector node ID")
-                    await self.__purge(msg.sender, reason=LOCAL_ERROR)
+                    await self.purge(msg.sender, reason=LOCAL_ERROR)
 
             # (N) got a command from an inspector
             elif msg.content_type == Msg.INSPECT_CMD:
                 log.misc("Received a command from the inspector...")
 
-                if sender_is_inspector and self.inspector_activated:
-                    await self.__handle_inspector_command(msg.content['cmd'], msg.content['arg'])
+                if sender_is_inspector and self.inspector.activated:
+                    await self.inspector.handle_command(msg.content['cmd'], msg.content['arg'])
                 else:
                     log.error("Inspector command was not sent by the expected inspector node ID "
                               "or the inspector was not yet activated (Msg.INSPECT_ON not received yet)")
-                    await self.__purge(msg.sender, reason=LOCAL_ERROR)
+                    await self.purge(msg.sender, reason=LOCAL_ERROR)
 
             # (O) world got stats update from an agent
             elif msg.content_type == Msg.STATS_UPDATE:
@@ -3124,7 +3154,7 @@ class Node:
         # about the world agents and masters
         log.misc("Subscribing to the world-members topic...")
         if not (await self.conn.subscribe(peer_id, channel=f"{peer_id}::ps:rv")):  # Special rendezvous (ps:rv)
-            await self.__purge(peer_id, reason=WORLD_DISENGAGEMENT)  # If subscribing fails, we quit (safer)
+            await self.purge(peer_id, reason=WORLD_DISENGAGEMENT)  # If subscribing fails, we quit (safer)
             return False
         return True
 
@@ -3158,7 +3188,7 @@ class Node:
         list_of_props += dynamic_profile['proc_outputs'] if dynamic_profile['proc_outputs'] is not None else []
 
         if not (await self.agent.add_compatible_streams(peer_id, list_of_props, buffered=False, public=False)):
-            await self.__purge(peer_id, reason=WORLD_DISENGAGEMENT)
+            await self.purge(peer_id, reason=WORLD_DISENGAGEMENT)
             return False
 
         # Role FSMs, delivered by the grant bundle (the caller already folded in the
@@ -3288,7 +3318,7 @@ class Node:
         log.misc("Adding a new known agent " + peer_id)
         assert self.agent is not None
         if not (await self.agent.add_agent(peer_id=peer_id, profile=profile)):
-            await self.__purge(peer_id, reason=LOCAL_ERROR)
+            await self.purge(peer_id, reason=LOCAL_ERROR)
             return False
 
         if self.conn.is_public(peer_id):
@@ -3521,7 +3551,7 @@ class Node:
             # peer re-established while quarantined (inbound is deliberately not gated).
             if ev.session_id:
                 try:
-                    await self.__purge(ev.peer_id, settled=True)
+                    await self.purge(ev.peer_id, settled=True)
                 except Exception as e:
                     log.error(f"[session] dispatch FAILED purge failed for ...{ev.peer_id[-5:]}: {e}")
         elif ev.type == SessionEventType.CLOSED:
@@ -3543,7 +3573,7 @@ class Node:
             if await self._maybe_leave_world_on_session_end(ev):
                 return
             try:
-                await self.__purge(ev.peer_id, settled=True)
+                await self.purge(ev.peer_id, settled=True)
             except Exception as e:
                 log.error(f"[session] dispatch CLOSED purge failed for ...{ev.peer_id[-5:]}: {e}")
         elif ev.type == SessionEventType.LOST:
@@ -3558,7 +3588,7 @@ class Node:
             self._maybe_rearm_rejoin_on_failed_join(ev)
             self._maybe_rearm_get_in_touch(ev)
             try:
-                await self.__purge(ev.peer_id, settled=True)
+                await self.purge(ev.peer_id, settled=True)
             except Exception as e:
                 log.error(f"[session] dispatch LOST purge failed for ...{ev.peer_id[-5:]}: {e}")
 
@@ -3800,7 +3830,7 @@ class Node:
                      f"...{peer_id[-5:]} is removed")
             self.conn.remove_from_world_lists(peer_id)
             try:
-                await self.__purge(peer_id)
+                await self.purge(peer_id)
             except Exception as e:
                 log.error(f"[session] removal of the old entry ...{peer_id[-5:]} failed: {e}")
 
@@ -3854,7 +3884,7 @@ class Node:
                 return
             try:
                 if not (await self.hosted.add_agent(peer_id=ev.peer_id, profile=profile)):
-                    await self.__purge(ev.peer_id, reason=LOCAL_ERROR)
+                    await self.purge(ev.peer_id, reason=LOCAL_ERROR)
             except Exception as e:
                 log.error(f"[session] resumed: re-enrol failed for ...{ev.peer_id[-5:]}: {e}")
         await self._agent_op(_re_enrol)
@@ -3923,7 +3953,7 @@ class Node:
                 except Exception as e:
                     log.error(f"[session] complete_world_handoff failed for ...{ev.peer_id[-5:]}: {e}")
                 try:
-                    await self.__purge(ev.peer_id, reason=WORLD_DISENGAGEMENT)
+                    await self.purge(ev.peer_id, reason=WORLD_DISENGAGEMENT)
                 except Exception as e:
                     log.error(f"[session] closing the unwanted world Session failed "
                               f"for ...{ev.peer_id[-5:]}: {e}")
@@ -3987,7 +4017,7 @@ class Node:
                                                        profile=NodeProfile.from_dict(profile_b)):
                             added = True
                         else:
-                            await self.__purge(ev.peer_id, reason=LOCAL_ERROR)
+                            await self.purge(ev.peer_id, reason=LOCAL_ERROR)
                     except Exception as e:
                         log.error(f"[session] add_agent failed for ...{ev.peer_id[-5:]}: {e}")
 
@@ -4030,7 +4060,7 @@ class Node:
             log.misc(f"[session] grant from ...{public_peer_id[-5:]} does not belong to the join "
                      f"in progress; closing its carrier")
             try:
-                await self.__purge(public_peer_id, reason=WORLD_DISENGAGEMENT)
+                await self.purge(public_peer_id, reason=WORLD_DISENGAGEMENT)
             except Exception as e:
                 log.error(f"[session] closing the carrier of an unwanted grant failed "
                           f"for ...{public_peer_id[-5:]}: {e}")
@@ -4077,7 +4107,7 @@ class Node:
         if role & Agent.ROLE_WORLD_AGENT != Agent.ROLE_WORLD_AGENT:
             log.error(f"[session] world register: grant role {role} lacks the world "
                       f"bit for ...{ev.peer_id[-5:]}; purging")
-            await self.__purge(ev.peer_id, reason=HOSTED_REJECTED)
+            await self.purge(ev.peer_id, reason=HOSTED_REJECTED)
             return
         private_peer_id = ev.peer_id
         private_addr: list[str] | None = profile.get_dynamic_profile().get("private_peer_addresses")
@@ -4088,11 +4118,11 @@ class Node:
             # A joiner with no private addresses can't be a routable member: reject here
             # instead of asserting (which would tear down the world host's loop, and under
             # python -O would list a member with a None address). Unlist explicitly because
-            # __purge does not touch the world lists, so an earlier pre-admission would leak.
+            # purge does not touch the world lists, so an earlier pre-admission would leak.
             log.error(f"[session] world register: joiner ...{private_peer_id[-5:]} has no private "
                       f"addresses; rejecting")
             self._world_host_unlist_member(ev)
-            await self.__purge(private_peer_id, reason=HOSTED_REJECTED)
+            await self.purge(private_peer_id, reason=HOSTED_REJECTED)
             return
         await self._agent_op(lambda: self.__world_host_admit(ev, profile, role, private_peer_id, private_addr))
 
@@ -4137,7 +4167,7 @@ class Node:
             # be advertised as a member the world never took in.
             log.error(f"[session] world did not register ...{private_peer_id[-5:]}; rejecting")
             self._world_host_unlist_member(ev)
-            await self.__purge(private_peer_id, reason=HOSTED_REJECTED)
+            await self.purge(private_peer_id, reason=HOSTED_REJECTED)
 
     async def _join_world_after_session(self, world_peer_id: str, grant: dict | None) -> bool:
         """Joiner side: run the world-join body against an already-connected world
@@ -4265,7 +4295,7 @@ class Node:
             ev: The ESTABLISHED event of the world Session.
         """
         try:
-            await self.__purge(ev.peer_id, reason=LOCAL_ERROR)
+            await self.purge(ev.peer_id, reason=LOCAL_ERROR)
         except Exception as e:
             log.error(f"[session] failed-join teardown purge failed for ...{ev.peer_id[-5:]}: {e}")
         self.conn.set_world(None)
@@ -4332,41 +4362,6 @@ class Node:
         # Updating node-level references
         self.agent = new_agent
         self.hosted = new_agent
-
-    async def __purge(self, peer_id: str, reason: int | None = None,
-                      settled: bool = False) -> None:
-        """Tear a peer down: drop its relation at the Coordinator and remove it from
-        the hosted entity. (async)
-
-        The teardown is Session-driven, the Connection is not visible here, and the
-        transport is never severed under a farewell: ``conn.drop_peer`` dispatches on
-        the Session state (see SessionManager.drop). With a ``reason`` on a live
-        established Session it only GOAWAY-closes — the remote really does observe
-        Session.Closed now, because the transport falls with the deferred settlement
-        cut, after the ACK — while a purge of a mid-handshake, KNOWN or sessionless
-        peer aborts/severs inline. With ``reason=None`` it reacts to a Session that
-        already ended (the terminal-event dispatch, the polled non-grace transport
-        drop): the SM has already settled it, so the drop is the tearing-down no-op
-        and only the pool evict + hosted removal remain. The frequent double-purge
-        is idempotent for the same reason. The events drop_peer returns are
-        dispatched before the hosted removal.
-
-        Args:
-            peer_id: The peer ID of the node to purge.
-            reason: Optional ReasonCode; when set and the Session is closable, it is
-                GOAWAY-closed with this reason (inside drop_peer).
-            settled: True for the reckoning of an already-settled end (the terminal
-                dispatch, the polled transport drop): pools + hosted only, the SM is
-                never touched — see NodeConn.drop_peer.
-        """
-        for ev in await self.conn.drop_peer(peer_id, reason, settled=settled):
-            await self._dispatch_session_event(ev)
-
-        # The next Session of this peer is a control session only if its offer asks again
-        self.inspector_session_peers.discard(peer_id)
-
-        # The hosted side at the tick boundary when a tick is running (inline from inside an action, see _agent_op)
-        await self._agent_op(lambda: self.hosted.remove_agent(peer_id))
 
     @staticmethod
     def __sort_messages_by_priority(messages: list) -> list:
@@ -4752,25 +4747,6 @@ class Node:
         if old_memory_finder is not None:
             old_memory_finder.cleanup()
 
-    def _drop_inspector_if_gone(self) -> None:
-        """Deactivates the inspector once its peer is in no pool anymore.
-
-        The pools are read directly, and not the diff of update(): an inspector whose
-        Session ends on a Session event (a clean GOAWAY, a failed handshake) is evicted
-        outside update(), so no diff ever reports it, and the node would keep feeding an
-        inspector that left, or stay paused by it. A transport drop evicts it too, so a
-        blip deactivates it as before and the inspector announces itself again.
-        """
-        if not self.inspector_activated:
-            return
-        if self.inspector_peer_id is not None and self.conn.get_pool_of(self.inspector_peer_id) is not None:
-            return
-        self.inspector_activated = False
-        log.inspector_enabled(False)
-        self.inspector_peer_id = None
-        self.__inspector_cache = {"behav": None, "known_streams_count": 0, "all_agents_count": 0}
-        log.misc("Inspector disconnected")
-
     async def _hold_ticks_while_paused_by_inspector(self) -> None:
         """Holds the tick task while the inspector keeps the node paused (async).
 
@@ -4778,13 +4754,13 @@ class Node:
         the Sessions and the messages, so only the ticks wait here. What the network does to the hosted entity meanwhile
         is applied at once (no tick holds the agent lock), as between two ticks.
         """
-        if not (self.inspector_activated and self.__inspector_told_to_pause):
+        if not (self.inspector.activated and self.inspector.told_to_pause):
             return
         log.misc("Paused by the inspector, waiting...")
-        while self.__inspector_told_to_pause:
-            self._drop_inspector_if_gone()
-            if not self.inspector_activated:  # Disconnected
-                self.__inspector_told_to_pause = False
+        while self.inspector.told_to_pause:
+            self.inspector.drop_if_gone()
+            if not self.inspector.activated:  # Disconnected
+                self.inspector.told_to_pause = False
                 log.misc("Inspector is not active/connected anymore, resuming...")
                 break
             await asyncio.sleep(0.1)
@@ -4796,14 +4772,14 @@ class Node:
         inspector commands and the Session traffic keep being served, which is also how
         the node learns that the inspector left and resumes on its own.
         """
-        if not (self.inspector_activated and self.__inspector_told_to_pause):
+        if not (self.inspector.activated and self.inspector.told_to_pause):
             return
         log.misc("Paused by the inspector, waiting...")
 
-        while self.__inspector_told_to_pause:
-            self._drop_inspector_if_gone()
-            if not self.inspector_activated:  # Disconnected
-                self.__inspector_told_to_pause = False
+        while self.inspector.told_to_pause:
+            self.inspector.drop_if_gone()
+            if not self.inspector.activated:  # Disconnected
+                self.inspector.told_to_pause = False
                 log.misc("Inspector is not active/connected anymore, resuming...")
                 break
 
@@ -4822,12 +4798,12 @@ class Node:
                                            sender_inspector_mode_on)
 
                     if sender_is_inspector:
-                        await self.__handle_inspector_command(msg.content['cmd'], msg.content['arg'])
+                        await self.inspector.handle_command(msg.content['cmd'], msg.content['arg'])
                     else:
                         log.error(
                             "Inspector command was not sent by the expected inspector node ID "
                             "or no inspector connected")
-                        await self.__purge(msg.sender)
+                        await self.purge(msg.sender)
 
             # get_messages pops the session frames off the transport, so we must
             # still pump them or peers get no PONG/keepalive and mark us LOST while
@@ -4846,142 +4822,6 @@ class Node:
             except Exception as e:
                 log.error(f"[pause] session pump/dispatch failed (going ahead): {e}")
             await asyncio.sleep(0.1)  # Don't block the loop
-
-    async def __handle_inspector_command(self, cmd: str, arg: str | None) -> None:
-        """Handles commands received from an inspector node. (async)
-
-        Args:
-            cmd: The command string.
-            arg: The argument for the command, or None if no argument is provided.
-        """
-        log.misc(f"Handling inspector message {cmd}, with arg {arg}")
-
-        if arg is not None and not isinstance(arg, str):
-            log.error("Expecting a string argument from the inspector!")
-        else:
-            if cmd == "ask_to_join_world":
-                log.user(f"Inspector asked to join world: {arg}")
-                if arg is None:
-                    log.error("Missing inspector arguments!")
-                else:
-                    await self.ask_to_join_world(node_name=arg)
-            elif cmd == "ask_to_get_in_touch":
-                log.user(f"Inspector asked to get in touch with an agent: {arg}")
-                await self.ask_to_get_in_touch(node_name=arg, public=True)
-            elif cmd == "leave":
-                log.user(f"Inspector asked to leave an agent: {arg}")
-                if arg is None:
-                    log.error("Missing inspector arguments!")
-                else:
-                    await self.__purge(arg, reason=WORLD_DISENGAGEMENT)
-            elif cmd == "leave_world":
-                log.user("Inspector asked to leave the current world")
-                await self.leave_world()
-            elif cmd == "pause":
-                log.user("Inspector asked to pause")
-                self.__inspector_told_to_pause = True
-            elif cmd == "play":
-                log.user("Inspector asked to play")
-                self.__inspector_told_to_pause = False
-            elif cmd == "save":
-                log.user("Inspector asked to save")
-                if arg is None:
-                    log.error("Missing inspector arguments!")
-                else:
-                    self.hosted.save(arg)
-            else:
-                log.error(f"Unknown inspector command: {cmd}")
-
-    async def __send_to_inspector(self) -> None:
-        """Sends status updates and data to the connected inspector node. (async)"""
-
-        # Collecting console
-        console = log.get_inspector_console()
-
-        # Collecting the HSM
-        if self.__inspector_cache['behav'] != self.hosted.behav:
-            self.__inspector_cache['behav'] = self.hosted.behav
-            behav = str(self.hosted.behav)
-        else:
-            behav = None
-
-        # Collecting status of the HSM
-        if self.hosted.behav is not None:
-            _behav = self.hosted.behav
-            state = _behav.get_state().id if _behav.get_state() is not None else None
-            action = _behav.get_action().id if _behav.get_action() is not None else None
-            behav_status = {'state': state, 'action': action,
-                            'state_with_action': _behav.get_state().has_action()
-                            if (state is not None) else False}
-        else:
-            behav_status = None
-
-        # Collecting known agents
-        if self.__inspector_cache['all_agents_count'] != len(self.hosted.all_agents):
-            self.__inspector_cache['all_agents_count'] = len(self.hosted.all_agents)
-
-            all_agents_profiles = {k: v.get_all_profile() for k, v in self.hosted.all_agents.items()}
-
-            # Inspector expects also to have access to the profile of the world,
-            # so we patch this thing by adding it here. This is the REMOTE world-host's
-            # peer-id (conn.get_world_node_peer_id), NOT our own local world peer-id
-            # (self.get_world_peer_id / conn.world_peer_id).
-            world_node_peer_id = self.conn.get_world_node_peer_id()
-            if self.hosted.in_world() and world_node_peer_id is not None:
-                all_agents_profiles[world_node_peer_id] = self.hosted.world_profile.get_all_profile()
-        else:
-            all_agents_profiles = None
-
-        # Collecting known streams info
-        if self.__inspector_cache['known_streams_count'] != len(self.hosted.known_streams):
-            self.__inspector_cache['known_streams_count'] = len(self.hosted.known_streams)
-            known_streams_props = {(k + "-" + name): v.get_props().to_dict() for k, stream_dict in
-                                   self.hosted.known_streams.items() for name, v in stream_dict.items()}
-        else:
-            known_streams_props = None
-
-        # Packing console, HSM status, and possibly HSM
-        console_behav_status_and_behav = {'console': console,
-                                          'behav': behav,
-                                          'behav_status': behav_status,
-                                          'all_agents_profiles': all_agents_profiles,
-                                          'known_streams_props': known_streams_props}
-
-        # Sending console, HSM status, and possibly HSM to the inspector
-        if not (await self.conn.send(self.inspector_peer_id, channel_trail=None,
-                                     content_type=Msg.CONSOLE_AND_BEHAV_STATUS,
-                                     content=console_behav_status_and_behav)):
-            log.error("Failed to send data to the inspector")
-
-        # Sending stream data (not pubsub) to the inspector
-        my_peer_ids = (self.get_public_peer_id(), self.get_world_peer_id())
-        for net_hash, streams_dict in list(self.hosted.known_streams.items()):  # A copy: the loop awaits
-            peer_id = DataProps.peer_id_from_net_hash(net_hash)
-
-            # Preparing sample dict
-            something_to_send = False
-            content = {name: {} for name in streams_dict.keys()}
-            for name, stream in streams_dict.items():
-                data = stream.get(requested_by="__send_to_inspector")
-
-                if data is not None:
-                    something_to_send = True
-
-                log.debug(f"[__send_to_inspector] Preparing to send stream samples from {net_hash}, {name}")
-                content[(peer_id + "|" + name) if peer_id not in my_peer_ids else name] = \
-                    {'data': data, 'data_tag': stream.get_tag(), 'data_uuid': None}
-
-            # Checking if there is something valid in this group of streams to send to inspector
-            if not something_to_send:
-                log.debug(f"[__send_to_inspector] No stream samples to send to inspector for {net_hash}, "
-                          f"all internal streams returned None")
-                continue
-
-            log.debug(f"[__send_to_inspector] Sending samples of {net_hash} by direct message, to inspector")
-            name_or_group = DataProps.name_or_group_from_net_hash(net_hash)
-            if not (await self.conn.send(self.inspector_peer_id, channel_trail=name_or_group,
-                                         content_type=Msg.STREAM_SAMPLE, content=content)):
-                log.error(f"Failed to send stream sample data to the inspector (hash: {net_hash})")
 
 
 class NodeSynchronizer:

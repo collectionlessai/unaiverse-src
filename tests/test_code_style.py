@@ -27,6 +27,7 @@ STYLED_FILES = [
     "interaction.py",
     "modules/utils.py",
     "networking/node/connpool.py",
+    "networking/node/inspector.py",
     "networking/node/node.py",
     "networking/p2p/messages.py",
     "networking/p2p/p2p.py",

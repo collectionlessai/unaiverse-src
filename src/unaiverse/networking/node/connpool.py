@@ -578,7 +578,7 @@ class NodeConn:
     async def drop_peer(self, peer_id: str, reason: int | None = None,
                         settled: bool = False) -> list:
         """Voluntary per-peer teardown, the single teardown verb the hosted entity
-        drives through (Node.__purge): ``sm.drop`` on the owning instance + the pool
+        drives through (Node.purge): ``sm.drop`` on the owning instance + the pool
         eviction. What happens to the Session and the transport is the manager's
         state dispatch (see SessionManager.drop): a live established Session with a
         reason is GOAWAY-closed only, and the transport falls with the deferred

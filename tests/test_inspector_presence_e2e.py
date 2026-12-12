@@ -83,7 +83,7 @@ class _Inspector:
         assert any(e.type == SessionEventType.ESTABLISHED for e in events)
         self.say(Msg.INSPECT_ON)
         await _cycle(node)
-        assert node.inspector_activated and node.inspector_peer_id == INSPECTOR_PEER
+        assert node.inspector.activated and node.inspector.peer_id == INSPECTOR_PEER
 
     async def leave(self) -> None:
         """Leave cleanly: a GOAWAY, with the transport still up for the farewell."""
@@ -111,8 +111,8 @@ def test_inspector_that_leaves_with_a_goaway_is_deactivated(stepped_clock, root_
         assert INSPECTOR_PEER in inspector.p2p.links  # the transport did not drop
         await _cycle(node)
 
-        assert not node.inspector_activated
-        assert node.inspector_peer_id is None
+        assert not node.inspector.activated
+        assert node.inspector.peer_id is None
 
     asyncio.run(_scenario())
 
@@ -126,8 +126,8 @@ def test_inspector_whose_transport_drops_is_deactivated(stepped_clock, root_keys
         inspector.p2p.unlink(INSPECTOR_PEER)
         await _cycle(node)
 
-        assert not node.inspector_activated
-        assert node.inspector_peer_id is None
+        assert not node.inspector.activated
+        assert node.inspector.peer_id is None
 
     asyncio.run(_scenario())
 
@@ -140,13 +140,13 @@ def test_paused_node_resumes_when_the_inspector_leaves(stepped_clock, root_keys)
         await inspector.attach(node)
         inspector.say(Msg.INSPECT_CMD, {"cmd": "pause", "arg": None})
         await _cycle(node)
-        assert node._Node__inspector_told_to_pause
+        assert node.inspector.told_to_pause
 
         await inspector.leave()
         await asyncio.wait_for(node._wait_while_paused_by_inspector(), timeout=5.)
 
-        assert not node._Node__inspector_told_to_pause
-        assert not node.inspector_activated
+        assert not node.inspector.told_to_pause
+        assert not node.inspector.activated
 
     asyncio.run(_scenario())
 
@@ -166,7 +166,7 @@ def test_paused_node_waits_for_the_play_of_an_attached_inspector(stepped_clock, 
 
         inspector.say(Msg.INSPECT_CMD, {"cmd": "play", "arg": None})
         await asyncio.wait_for(paused, timeout=5.)
-        assert node.inspector_activated and node.inspector_peer_id == INSPECTOR_PEER
+        assert node.inspector.activated and node.inspector.peer_id == INSPECTOR_PEER
 
     asyncio.run(_scenario())
 
@@ -183,22 +183,22 @@ def test_control_session_runs_on_status_pause_play_and_leave(stepped_clock, root
         # The status (the shell has no HSM and no streams)
         node.hosted.behav = None
         node.hosted.known_streams = {}
-        await node._Node__send_to_inspector()
+        await node.inspector.send_status()
         sent = [msg for _, msg in inspector.p2p.sent if msg.content_type == Msg.CONSOLE_AND_BEHAV_STATUS]
         assert len(sent) == 1
         assert INSPECTOR_PEER not in (sent[0].content["all_agents_profiles"] or {})
 
         inspector.say(Msg.INSPECT_CMD, {"cmd": "pause", "arg": None})
         await _cycle(node)
-        assert node._Node__inspector_told_to_pause
+        assert node.inspector.told_to_pause
         inspector.say(Msg.INSPECT_CMD, {"cmd": "play", "arg": None})
         await _cycle(node)
-        assert not node._Node__inspector_told_to_pause
+        assert not node.inspector.told_to_pause
 
         await inspector.leave()
         await _cycle(node)
         await _cycle(node)
-        assert not node.inspector_activated
+        assert not node.inspector.activated
         assert INSPECTOR_PEER not in node.inspector_session_peers
         await asyncio.wait_for(node._wait_while_paused_by_inspector(), timeout=5.)
 
@@ -217,7 +217,7 @@ def test_control_session_drops_what_is_not_an_inspector_command(stepped_clock, r
         await _cycle(node)
 
         assert injected == []
-        assert node.inspector_activated
+        assert node.inspector.activated
 
     asyncio.run(_scenario())
 
@@ -293,6 +293,6 @@ def test_control_session_after_a_plain_link_takes_the_peer_out_of_the_agents(ste
         assert INSPECTOR_PEER not in node.hosted.all_agents
         assert INSPECTOR_PEER in node.inspector_session_peers
         assert conn.get_pool_of(INSPECTOR_PEER) is not None
-        assert node.inspector_activated
+        assert node.inspector.activated
 
     asyncio.run(_scenario())

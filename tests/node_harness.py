@@ -464,6 +464,7 @@ def build_agent_node_shell(node_peer_id: str, node_id: str = "shell-node",
     host (node_type WORLD) for decision-hook tests; otherwise it is an AGENT.
     """
     from unaiverse.networking.node.node import Node
+    from unaiverse.networking.node.inspector import Inspector
 
     node = Node.__new__(Node)
     conn = NodeFakeConn(p2p_public=FakeP2P(peer_id=node_peer_id, log_sub="shell-pub"),
@@ -480,10 +481,7 @@ def build_agent_node_shell(node_peer_id: str, node_id: str = "shell-node",
     node.world_masters_node_ids = None
     node.only_certified_agents = False
     node.talk_to_relay_based_nodes = True
-    node.inspector_peer_id = None
-    node.inspector_activated = False
-    node._Node__inspector_cache = {"behav": None, "known_streams_count": 0, "all_agents_count": 0}
-    node._Node__inspector_told_to_pause = False
+    node.inspector = Inspector(node)
     node.inspector_session_peers = set()
     node.reconnected = set()
     node.joining_world_info = None
