@@ -6,6 +6,9 @@ commands, a pause included. The node must notice when the inspector goes away
 whatever the way: a peer whose Session ends cleanly is evicted on the Session event,
 while its transport is still up, so the pool diff of ``update()`` never reports it.
 
+The inspector may also open a control session, with tmp_inspector in its offer: the node
+then does not take it as an agent and reads only its INSPECT_* messages.
+
 Like the other suites built on ``build_node_shell_on_real_conn``, the scenarios run
 the REAL ``Node`` methods over a REAL ``NodeConn``, with fake transports only.
 """
@@ -51,10 +54,14 @@ class _Inspector:
     """The owner's inspector: a remote peer that completes the public handshake and
     then talks to the node with chat messages carrying the inspector-mode bit."""
 
-    def __init__(self, p2p_public, root_private_key):
+    def __init__(self, p2p_public, root_private_key, control: bool = False):
         self.p2p = p2p_public
         profile = full_profile_dict(INSPECTOR_NODE_ID, peer_id=INSPECTOR_PEER,
                                     private_peer_id=INSPECTOR_PEER)
+
+        # A control session is asked in the offer, as the human node of the browser does
+        if control:
+            profile["dynamic"]["tmp_inspector"] = True
         self.token = mint_node_token(root_private_key, profile, [INSPECTOR_PEER])
         self.sm, self.inbox = wire_remote_peer(p2p_public, INSPECTOR_PEER, profile, self.token)
 
@@ -83,12 +90,12 @@ class _Inspector:
         await self.sm.close_session(self.p2p.peer_id, GRACEFUL_SHUTDOWN)
 
 
-def _inspected_node(root_keys):
+def _inspected_node(root_keys, control: bool = False):
     """An agent node that names INSPECTOR_NODE_ID as its inspector, and that inspector."""
     private_pem, public_pem = root_keys
     node, conn, p2p_public, _ = build_node_shell_on_real_conn(NODE_PEER, public_key=public_pem)
     node.profile.get_static_profile()["inspector_node_id"] = INSPECTOR_NODE_ID
-    return node, conn, _Inspector(p2p_public, private_pem)
+    return node, conn, _Inspector(p2p_public, private_pem, control)
 
 
 def test_inspector_that_leaves_with_a_goaway_is_deactivated(stepped_clock, root_keys):
@@ -160,5 +167,85 @@ def test_paused_node_waits_for_the_play_of_an_attached_inspector(stepped_clock, 
         inspector.say(Msg.INSPECT_CMD, {"cmd": "play", "arg": None})
         await asyncio.wait_for(paused, timeout=5.)
         assert node.inspector_activated and node.inspector_peer_id == INSPECTOR_PEER
+
+    asyncio.run(_scenario())
+
+
+def test_control_session_runs_on_status_pause_play_and_leave(stepped_clock, root_keys):
+    """The whole control session: the inspector is not enrolled, gets the status, pauses
+    and resumes the agent, and leaves; the agent is then running and free again."""
+    async def _scenario():
+        node, conn, inspector = _inspected_node(root_keys, control=True)
+        await inspector.attach(node)
+        assert INSPECTOR_PEER not in node.hosted.all_agents
+        assert node.hosted.added == []
+
+        # The status (the shell has no HSM and no streams)
+        node.hosted.behav = None
+        node.hosted.known_streams = {}
+        await node._Node__send_to_inspector()
+        sent = [msg for _, msg in inspector.p2p.sent if msg.content_type == Msg.CONSOLE_AND_BEHAV_STATUS]
+        assert len(sent) == 1
+        assert INSPECTOR_PEER not in (sent[0].content["all_agents_profiles"] or {})
+
+        inspector.say(Msg.INSPECT_CMD, {"cmd": "pause", "arg": None})
+        await _cycle(node)
+        assert node._Node__inspector_told_to_pause
+        inspector.say(Msg.INSPECT_CMD, {"cmd": "play", "arg": None})
+        await _cycle(node)
+        assert not node._Node__inspector_told_to_pause
+
+        await inspector.leave()
+        await _cycle(node)
+        await _cycle(node)
+        assert not node.inspector_activated
+        assert INSPECTOR_PEER not in node.inspector_session_peers
+        await asyncio.wait_for(node._wait_while_paused_by_inspector(), timeout=5.)
+
+    asyncio.run(_scenario())
+
+
+def test_control_session_drops_what_is_not_an_inspector_command(stepped_clock, root_keys):
+    """An interaction on the control session never reaches the hosted agent."""
+    async def _scenario():
+        node, conn, inspector = _inspected_node(root_keys, control=True)
+        await inspector.attach(node)
+        injected = []
+        node.hosted.inject_received_interaction = lambda *args: injected.append(args)
+
+        inspector.say(Msg.INTERACTION, {"action": "hello"})
+        await _cycle(node)
+
+        assert injected == []
+        assert node.inspector_activated
+
+    asyncio.run(_scenario())
+
+
+def test_plain_session_of_the_inspector_node_is_a_normal_peer(stepped_clock, root_keys):
+    """Without tmp_inspector in the offer the same human node is enrolled as any peer."""
+    async def _scenario():
+        node, conn, inspector = _inspected_node(root_keys)
+        await inspector.attach(node)
+
+        assert INSPECTOR_PEER in node.hosted.all_agents
+        assert INSPECTOR_PEER not in node.inspector_session_peers
+
+    asyncio.run(_scenario())
+
+
+def test_messages_to_an_inspected_peer_carry_the_inspector_bit(stepped_clock, root_keys):
+    """The human node marks the peer it inspects: only that peer gets the bit "1"."""
+    async def _scenario():
+        node, conn, inspector = _inspected_node(root_keys)
+        await inspector.attach(node)
+
+        conn.set_inspected_peer(INSPECTOR_PEER, True)
+        await conn.send(INSPECTOR_PEER, None, Msg.INSPECT_ON)
+        conn.set_inspected_peer(INSPECTOR_PEER, False)
+        await conn.send(INSPECTOR_PEER, None, Msg.INSPECT_ON)
+
+        bits = [msg.piggyback[-1] for _, msg in inspector.p2p.sent]
+        assert bits == ["1", "0"]
 
     asyncio.run(_scenario())

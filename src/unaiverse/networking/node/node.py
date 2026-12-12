@@ -302,6 +302,10 @@ class Node:
         self.__inspector_cache = {"behav": None, "known_streams_count": 0, "all_agents_count": 0}
         self.__inspector_told_to_pause = False
 
+        # The public peers of the control sessions opened by our inspector (tmp_inspector in its offer, see
+        # _session_decision_hook): they are not agents of this node and only their INSPECT_* messages are read
+        self.inspector_session_peers = set()
+
         # Get key
         self.unaiverse_key = get_key_considering_multiple_sources(self.unaiverse_key)
 
@@ -1353,6 +1357,7 @@ class Node:
             last_stats_send_time = clock.get_time()
             last_stats_save_time = clock.get_time()
             last_state_save_time = clock.get_time()
+            last_inspector_status_time = 0.
             if not (cycles is None or cycles > 0):
                 log.critical("Invalid number of cycles")
 
@@ -1670,7 +1675,7 @@ class Node:
             async def _network_periodic() -> None:
                 """Profile, token, addresses, relay slot, stats and inspector, each at its own period (async)."""
                 nonlocal last_dynamic_profile_time, last_get_token_time, last_stats_send_time, last_stats_save_time
-                nonlocal token_job
+                nonlocal token_job, last_inspector_status_time
 
                 # Send dynamic profile every "N" seconds, in the background (badges first): a root server that does
                 # not answer must not stop the network loop. Not while the previous ones are still on their way: the
@@ -1771,7 +1776,9 @@ class Node:
 
                 # Taking to the inspector (which may have left during this very cycle)
                 self._drop_inspector_if_gone()
-                if self.inspector_activated:
+                if (self.inspector_activated and
+                        clock.get_time() - last_inspector_status_time >= Custom.SEND_INSPECTOR_STATUS_EVERY):
+                    last_inspector_status_time = clock.get_time()
                     await self.__send_to_inspector()
 
             def _run_hook() -> None:
@@ -2782,6 +2789,12 @@ class Node:
             sender_is_inspector = (sender_node_id == self.profile.get_static_profile()['inspector_node_id'] and
                                    sender_inspector_mode_on)
 
+            # A control session of the inspector carries commands only: its samples and interactions must not reach
+            # the hosted agent, which does not know this peer
+            if msg.sender in self.inspector_session_peers and msg.content_type not in (Msg.INSPECT_ON, Msg.INSPECT_CMD):
+                log.misc(f"Dropping {msg.content_type} from the control session of the inspector")
+                continue
+
             # (A) legacy PROFILE handshake — REMOVED. The per-peer Session now carries all
             # of it (PROFILE_OFFER/DECISION, WORLD_GRANT) and runs the role assignment +
             # add_agent + join_world side effects via _dispatch_session_event. PROFILE is
@@ -3417,6 +3430,15 @@ class Node:
             return ProfileDecisionResult(accepted=True, world_grant=spec)
 
         # Agent host
+        # The inspector asks for a control session with tmp_inspector in its offer; remote_node_id is the node-id
+        # the root attested, so no other node can open one. A plain offer of the same node is a normal peer again
+        inspector_node_id = self.profile.get_static_profile()['inspector_node_id']
+        if (remote_node_id is not None and remote_node_id == inspector_node_id and
+                profile.get_dynamic_profile().get('tmp_inspector') is True):
+            self.inspector_session_peers.add(peer_id)
+        else:
+            self.inspector_session_peers.discard(peer_id)
+
         # v1: accept (allow-list already gated above). Custom hosted.evaluate_profile
         # / certified / cv_hash gating returns with the deferred auth model.
         return ProfileDecisionResult(accepted=True)
@@ -3791,7 +3813,7 @@ class Node:
                 # What is recorded stays, so the renewal tries again at its time
                 log.error("Failed to reserve the relay slot again after the world Session resumed. "
                           "Node may be unreachable through the world.")
-        if ev.peer_id in self.hosted.all_agents:
+        if ev.peer_id in self.hosted.all_agents or ev.peer_id in self.inspector_session_peers:
             return
         is_world = NodeConn.P2P_WORLD == ev.p2p_name or "world" in ev.p2p_name
 
@@ -3934,6 +3956,10 @@ class Node:
         # On a world host the world-side responder is the grant-redemption path
         # handled below; everything else lands here.
         if ev.role == SessionRole.RESPONDER and (not is_world or self.node_type is not Node.WORLD):
+
+            # The control session of the inspector: no add_agent and no lone-wolf latch
+            if ev.peer_id in self.inspector_session_peers:
+                return
             if profile_b is not None and self.node_type is Node.AGENT:
                 async def _enrol() -> None:
                     """Adds the peer to the hosted entity (purged if refused), then arms interactive mode (async)."""
@@ -4317,6 +4343,9 @@ class Node:
         """
         for ev in await self.conn.drop_peer(peer_id, reason, settled=settled):
             await self._dispatch_session_event(ev)
+
+        # The next Session of this peer is a control session only if its offer asks again
+        self.inspector_session_peers.discard(peer_id)
 
         # The hosted side at the tick boundary when a tick is running (inline from inside an action, see _agent_op)
         await self._agent_op(lambda: self.hosted.remove_agent(peer_id))
@@ -4872,7 +4901,10 @@ class Node:
         # Collecting known agents
         if self.__inspector_cache['all_agents_count'] != len(self.hosted.all_agents):
             self.__inspector_cache['all_agents_count'] = len(self.hosted.all_agents)
-            all_agents_profiles = {k: v.get_all_profile() for k, v in self.hosted.all_agents.items()}
+
+            # The inspector itself is left out: it watches the agents, it is not one of them
+            all_agents_profiles = {k: v.get_all_profile() for k, v in self.hosted.all_agents.items()
+                                   if k != self.inspector_peer_id}
 
             # Inspector expects also to have access to the profile of the world,
             # so we patch this thing by adding it here. This is the REMOTE world-host's

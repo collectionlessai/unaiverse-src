@@ -484,6 +484,7 @@ def build_agent_node_shell(node_peer_id: str, node_id: str = "shell-node",
     node.inspector_activated = False
     node._Node__inspector_cache = {"behav": None, "known_streams_count": 0, "all_agents_count": 0}
     node._Node__inspector_told_to_pause = False
+    node.inspector_session_peers = set()
     node.reconnected = set()
     node.joining_world_info = None
     node.memory_finder = None
@@ -548,6 +549,7 @@ class WireP2P:
         self.chat_inbox = []     # decoded chat Msg objects, handed over as the codec would
         self.routes = {}         # remote peer_id -> that remote's inbox
         self.broadcasts = []     # (channel, Msg) after a codec round-trip
+        self.sent = []           # (channel, Msg) of the direct messages, after a codec round-trip
         self.failing_broadcasts = 0   # how many of the next broadcasts raise P2PError
         self.disconnected = []
 
@@ -590,6 +592,11 @@ class WireP2P:
             return False
         inbox.append((self.peer_id, protocol_id, sess_msg))
         return True
+
+    async def send(self, channel: str, msg) -> None:
+        # None: written at once, as a transport without send queues answers
+        self.sent.append((channel, Msg.from_bytes(msg.to_bytes())))
+        return None
 
     async def broadcast(self, channel: str, msg) -> None:
         if self.failing_broadcasts > 0:
