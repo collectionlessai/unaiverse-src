@@ -129,11 +129,14 @@ class HybridStateMachine:
             A dictionary representation of the state machine's properties.
         """
 
+        # An "all" teleport below stands for one teleport per source state: the inspector gets all their ids
+        all_teleport_ids = {}
+
         def edge(act: Action, to_state: str) -> dict:
-            """One edge of the machine, with the id of its action when asked."""
+            """One edge of the machine, with the id of its action when asked (the list of ids for an "all" one)."""
             on = act.to_dict()
             if with_ids:
-                on["id"] = act.id
+                on["id"] = all_teleport_ids.get(act, act.id)
             return {"on": on, "goto": to_state}
 
         # Inverting the organization of the transition matrix, and considering teleport actions only
@@ -194,6 +197,7 @@ class HybridStateMachine:
                         if dest not in teleport_transitions[Custom.ALL_STATES_NAME]:
                             teleport_transitions[Custom.ALL_STATES_NAME][dest] = []
                         teleport_transitions[Custom.ALL_STATES_NAME][dest].append(tel)  # Append a single one
+                        all_teleport_ids[tel] = [_tel.id for _, _tel in _found_teleports]
                     else:
                         for _src, _tel in _found_teleports:
                             if _src not in teleport_transitions:

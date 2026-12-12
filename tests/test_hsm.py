@@ -646,6 +646,23 @@ def test_add_global_teleport_roundtrip_is_stable():
     assert json.dumps(d1, sort_keys=True) == json.dumps(h2.to_dict(), sort_keys=True)
 
 
+def test_to_dict_with_ids_names_every_edge_and_every_teleport_under_all():
+    """For the inspector each edge carries the id of its action. A teleport listed under "all" stands for one teleport
+    per source state, so it carries the list of their ids. The saved form (with_ids=False) carries no id."""
+    h = _new()
+    h.add_state("a")
+    h.add_state("b")
+    h.add_state("c")
+    h.add_transit("a", "b", action="process")
+    h.add_global_teleport(to_state="c", action="nop")
+    teleport_ids = sorted(act.id for src in ("a", "b") for act in h.transitions[src]["c"])
+
+    d = h.to_dict(with_ids=True)
+    assert d["transitions"]["a"][0]["on"]["id"] == h.transitions["a"]["b"][0].id
+    assert sorted(d["teleports"]["all"][0]["on"]["id"]) == teleport_ids
+    assert "id" not in h.to_dict()["teleports"]["all"][0]["on"]
+
+
 def test_load_applies_welcome_wildcard():
     """load() installs the welcome message and only then set_role, so a freshly
     loaded machine has the role wildcard already resolved, matching what the
