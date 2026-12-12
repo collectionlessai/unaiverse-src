@@ -1777,6 +1777,19 @@ class NodeConn:
         else:
             return 0
 
+    def get_rtt_ms(self, peer_id: str) -> float | None:
+        """Gets the round trip of the last ping that the Session of a peer got answered.
+
+        Args:
+            peer_id: The peer ID to query.
+
+        Returns:
+            The round trip in milliseconds, or None without a Session or before the first answer.
+        """
+        sm = self._sm_of(peer_id)
+        session = sm.get_session(peer_id) if sm is not None else None
+        return session.rtt_ms if session is not None else None
+
     def get_all_connected_peer_infos(self, pool_names: list[str] | set[str]) -> list[dict]:
         """Retrieves a list of all peer info dictionaries for the specified pools.
 

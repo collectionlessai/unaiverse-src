@@ -1,0 +1,169 @@
+"""The timeline of the inspector (InspectorEvents) and the entries that the hooks add to it.
+
+The first tests use the class alone. The others run REAL agents of ``inproc_harness`` so that the hooks of the
+machine, of the interaction manager, of the agent and of the node add their entries as in a running node.
+"""
+
+import asyncio
+import json
+
+import pytest
+
+from unaiverse.clock import clock
+from unaiverse.networking.p2p.messages import Msg
+from unaiverse.utils.logger import log, _Logger, Ch
+from unaiverse.networking.node.inspector import Inspector
+from unaiverse.utils.inspector_events import InspectorEvents, inspector_events
+
+from inproc_harness import InProcSwitchboard, InProcNodeConn, HarnessClock, build_real_agent_node, tick, ROLE_PUBLIC
+
+pytestmark = pytest.mark.e2e
+
+
+@pytest.fixture
+def harness_clock():
+    saved = getattr(clock, "_Clock__instance", None)
+    fc = HarnessClock()
+    clock.set(fc)
+    fc.next_cycle()
+    yield fc
+    setattr(clock, "_Clock__instance", saved)
+
+
+@pytest.fixture(autouse=True)
+def _timeline_off():
+    """The timeline is one object for the process: every test leaves it off and empty."""
+    yield
+    inspector_events.stop()
+
+
+def _echo(x):
+    return x
+
+
+def _agent(pub_id: str, node_id: str, world_id: str, sb: InProcSwitchboard):
+    conn = InProcNodeConn(node_id, pub_id, world_id, sb)
+    node, agent = build_real_agent_node(pub_id, proc=_echo, proc_inputs=["text"], proc_outputs=["text"],
+                                        conn=conn, node_id=node_id, world_peer_id=world_id, role="public_agent")
+    return node, agent, conn
+
+
+def test_the_timeline_records_only_while_started_and_counts_what_it_drops(harness_clock):
+    events = InspectorEvents()
+    events.add("log", msg="before")
+    assert len(events.entries) == 0
+
+    events.start()
+    for i in range(InspectorEvents.MAX_KEPT + 5):
+        events.add("log", msg=str(i))
+    assert events.dropped == 5
+    assert events.entries[0]["id"] == 5
+
+    taken = events.take()
+    assert len(taken) == InspectorEvents.MAX_PER_STATUS
+    assert [e["id"] for e in taken[:2]] == [5, 6]
+    assert taken[0]["t"] == clock.get_time() and taken[0]["kind"] == "log"
+
+
+def test_log_lines_of_the_console_channels_become_entries(harness_clock, monkeypatch):
+    # The lines are written on the logger itself: a test of the HSM leaves log.user patched on the proxy
+    logger = _Logger(name="test", log_dir="/tmp", active={Ch.USER, Ch.MISC}, screen=set(), no_color=True,
+                     file_enabled=False)
+    monkeypatch.setattr(log, "_Logger__instance", logger)
+    inspector_events.start()
+    logger.user("hello <b>owner</b>")
+    logger.misc("not for the console")
+    assert [(e["kind"], e["ch"], e["msg"]) for e in inspector_events.entries] == [("log", "USER", "hello <b>owner</b>")]
+
+    inspector_events.stop()
+    logger.user("after the inspector left")
+    assert list(inspector_events.entries) == []
+
+
+def test_a_new_start_empties_the_timeline(harness_clock):
+    inspector_events.start()
+    inspector_events.add("log", msg="old")
+    inspector_events.start()
+    assert list(inspector_events.entries) == []
+
+
+def test_an_idle_lone_wolf_records_its_attempts_and_the_status_carries_them(harness_clock):
+    """The lone-wolf machine tries "process" at every tick and fails without input."""
+    async def _scenario():
+        node, agent, conn = _agent("A-pub", "node-A", "A-world", InProcSwitchboard())
+        conn.public_peer_id = "A-pub"
+        conn.world_peer_id = "A-world"
+        conn.get_rtt_ms = lambda peer_id: 12.5
+        conn.peer_id_to_pool_name["inspector-peer"] = conn.IN_PUBLIC
+        node.inspector = Inspector(node)
+        node.inspector.activate("inspector-peer")
+        sent = []
+
+        async def record(peer_id, channel_trail, content_type, content=None, **kwargs):
+            if content_type == Msg.CONSOLE_AND_BEHAV_STATUS:
+                sent.append(content)
+            return True
+        conn.send = record
+
+        await tick(node)
+        await node.inspector.send_status()
+
+        status = sent[-1]
+        kinds = [(e["kind"], e.get("outcome")) for e in status["events"]]
+        assert kinds == [("action_start", None), ("action_end", "failed")]
+        start = status["events"][0]
+        assert start["machine"] == "lone_wolf" and start["name"] == "process"
+        assert start["state"] == "ready" and start["to"] == "self_generated" and start["requester"] == "system"
+        assert status["events_dropped"] == 0
+
+        resources = status["resources"]
+        assert resources["t"] == status["t"] and resources["model"] is not None
+        assert resources["connections"] == [{"peer": "inspector-peer", "pool": conn.IN_PUBLIC, "rtt_ms": 12.5}]
+        assert resources["rss_mb"] > 0 and resources["sys_mem_used_gb"] > 0
+        print("\nstatus v2:", json.dumps(status))
+
+        # Each entry travels once
+        await node.inspector.send_status()
+        assert sent[-1]["events"] == []
+
+    asyncio.run(_scenario())
+
+
+def test_a_request_and_its_answer_leave_every_kind_of_entry(harness_clock):
+    """A asks "process" to B: the messages both ways, the action of B with its transition and the end of the
+    interaction on both sides. The two agents share the timeline of the process."""
+    async def _scenario():
+        sb = InProcSwitchboard()
+        node_a, agent_a, conn_a = _agent("A-pub", "node-A", "A-world", sb)
+        node_b, agent_b, conn_b = _agent("B-pub", "node-B", "B-world", sb)
+        conn_a.register_peer("B-pub", node_id="node-B", role=ROLE_PUBLIC, pool=conn_a.IN_PUBLIC)
+        await agent_a.add_agent("B-pub", agent_b.node_profile)
+        conn_b.register_peer("A-pub", node_id="node-A", role=ROLE_PUBLIC, pool=conn_b.IN_PUBLIC)
+        await agent_b.add_agent("A-pub", agent_a.node_profile)
+        agent_a.behav.enable(False)
+        agent_b.behav.enable(False)
+
+        inspector_events.start()
+        assert await agent_a.send(action_name="process", target="B-pub", data_samples={"proc_output_0": "hi"})
+        uuid = agent_a.last_sent_interaction.uuid
+        for _ in range(8):
+            await tick(node_a)
+            await tick(node_b)
+        return uuid
+
+    uuid = asyncio.run(_scenario())
+    entries = [e for e in inspector_events.entries if e.get("uuid") == uuid or e.get("requester") == "A-pub"]
+    seen = {(e["kind"], e.get("content_type"), e.get("peer"), e.get("outcome"), e.get("reason")) for e in entries}
+
+    assert ("msg_out", Msg.INTERACTION, "B-pub", None, None) in seen
+    assert ("msg_in", Msg.INTERACTION, "A-pub", None, None) in seen
+    assert ("msg_out", Msg.INTERACTION_STATUS, "A-pub", None, "ok") in seen
+    assert ("msg_in", Msg.INTERACTION_STATUS, "B-pub", None, "ok") in seen
+    assert ("action_start", None, None, None, None) in seen
+    assert ("interaction_end", None, None, None, "ok") in seen
+
+    # B served the request: its "process" ended done and moved the machine from ready to generated
+    done = [e for e in inspector_events.entries if e["kind"] == "action_end" and e["outcome"] == "done"]
+    assert any(e["name"] == "process" for e in done)
+    moves = [(e["state"], e["to"]) for e in inspector_events.entries if e["kind"] == "transition"]
+    assert ("ready", "generated") in moves

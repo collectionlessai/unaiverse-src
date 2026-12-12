@@ -35,6 +35,7 @@ STYLED_FILES = [
     "networking/session/sess_msg.py",
     "networking/session/session.py",
     "networking/session/session_manager.py",
+    "utils/inspector_events.py",
 ]
 
 

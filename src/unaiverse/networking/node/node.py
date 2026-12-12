@@ -43,6 +43,7 @@ from unaiverse.networking.node.connpool import NodeConn
 from unaiverse.networking.node.profile import NodeProfile
 from unaiverse.networking.node.inspector import Inspector
 from unaiverse.networking.node.tokens import TokenVerifier
+from unaiverse.utils.inspector_events import inspector_events
 from unaiverse.streams.streams import DataProps, BufferedStream
 from unaiverse.custom import Custom, GenException, RootServerError
 from unaiverse.networking.session.sess_msg import (WORLD_DISENGAGEMENT,
@@ -2872,6 +2873,7 @@ class Node:
             # (G) got interaction request (new-style, replaces ACTION_REQUEST for new agents)
             elif msg.content_type == Msg.INTERACTION:
                 log.misc(f"Received an interaction request...")
+                inspector_events.add_message("msg_in", msg.sender, msg.content_type, msg.content)
 
                 if self.node_type is Node.AGENT:
                     assert self.agent is not None
@@ -2902,6 +2904,7 @@ class Node:
             # (G3) got interaction status update
             elif msg.content_type == Msg.INTERACTION_STATUS:
                 log.misc("Received an interaction status update...")
+                inspector_events.add_message("msg_in", msg.sender, msg.content_type, msg.content)
 
                 if self.node_type is Node.AGENT:
 

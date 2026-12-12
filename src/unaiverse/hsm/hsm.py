@@ -24,6 +24,7 @@ from collections.abc import Callable
 from unaiverse.hsm.state import State
 from unaiverse.utils.logger import log
 from unaiverse.hsm.action import Action
+from unaiverse.utils.inspector_events import inspector_events
 from unaiverse.interaction import Interaction, CompletionReason
 try:
     from importlib.resources.abc import Traversable   # noqa: Python 3.11+
@@ -1075,6 +1076,8 @@ class HybridStateMachine:
                     _interaction = self.__action.system_interaction
 
                 _interaction.reset_state()  # Resetting
+                inspector_events.add_action("action_start", self, self.__action, state=self.limbo_state,
+                                            to=to_state_list[_idx], requester=_interaction.requester)
                 assert self.__cur_feasible_actions_status is not None
                 self.__cur_feasible_actions_status['selected_idx'] = _idx
                 self.__cur_feasible_actions_status['selected_interaction'] = _interaction
@@ -1130,12 +1133,14 @@ class HybridStateMachine:
 
                 # Update status
                 self.__state_changed = self.state != self.prev_state  # Checking if we are on a self-loop or not
+                inspector_events.add_action("action_end", self, action, outcome="done")
                 self.__last_completed_action = self.__action  # This will be set also if the state does not change
 
                 # If we moved to another state
                 # (this is not true anymore: "clearing all the pending annotations for the next possible actions")
                 if self.__state_changed:
                     log.statem(f">>> MOVING TO STATE: {self.state}", state=self.get_state_name())
+                    inspector_events.add_action("transition", self, action, state=self.prev_state, to=self.state)
                     # for to_state, action_list in self.transitions[self.state].items():
                     #    for i, act in enumerate(action_list):
                     #        act.clear_requests()
@@ -1163,6 +1168,8 @@ class HybridStateMachine:
                 return 1  # Transition not-done: no need to check other actions, the current one will be run again
 
             elif status == 2:  # Move to the next action (or to the next request of the same action)
+                inspector_events.add_action("action_end", self, action,
+                                            outcome="filtered" if skip_action_due_to_filter else "failed")
 
                 # Clearing request
                 assert self.__action is not None

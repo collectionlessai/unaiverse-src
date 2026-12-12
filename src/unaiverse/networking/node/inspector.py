@@ -13,11 +13,13 @@
                  Main Developers:    Stefano Melacci (Project Leader), Christian Di Maio, Tommaso Guidi
 """
 import json
+import psutil
 from typing import TYPE_CHECKING
 from unaiverse.clock import clock
 from unaiverse.utils.logger import log
 from unaiverse.streams.streams import DataProps
 from unaiverse.networking.p2p.messages import Msg
+from unaiverse.utils.inspector_events import inspector_events
 from unaiverse.networking.session.sess_msg import WORLD_DISENGAGEMENT
 
 # This import ONLY happens during IDE/Type inspection (node.py imports this file)
@@ -55,6 +57,9 @@ class Inspector:
         # The answers to the commands received since the last status, which carries them
         self.acks = []
 
+        # This process, whose CPU is measured between two statuses (psutil compares with the previous call)
+        self.process = psutil.Process()
+
     @staticmethod
     def empty_cache() -> dict:
         """The cache of a new inspector, which has received nothing yet."""
@@ -70,8 +75,10 @@ class Inspector:
         log.inspector_enabled(True)
         self.peer_id = peer_id
 
-        # A new view knows nothing yet: the next status sends the machine and the profiles again
+        # A new view knows nothing yet: the next status sends the machine and the profiles again, and the timeline
+        # starts empty
         self.cache = Inspector.empty_cache()
+        inspector_events.start()
         log.misc("Inspector activated")
 
     def drop_if_gone(self) -> None:
@@ -91,6 +98,7 @@ class Inspector:
         log.inspector_enabled(False)
         self.peer_id = None
         self.cache = Inspector.empty_cache()
+        inspector_events.stop()
         log.misc("Inspector disconnected")
 
     async def handle_command(self, cmd: str, arg: str | None, cmd_id: str | None = None) -> None:
@@ -250,12 +258,41 @@ class Inspector:
         acks = self.acks
         self.acks = []
         await self.send({'v': 2, 't': now, 'paused': self.told_to_pause, 'acks': acks,
+                         'events': inspector_events.take(), 'events_dropped': inspector_events.dropped,
+                         'resources': self.resources(now),
                          'console': log.get_inspector_console(),
                          'behav': None,
                          'behav_status': behav_status,
                          'all_agents_profiles': None,
                          'known_streams_props': known_streams_props})
         await self.send_samples()
+
+    def resources(self, now: float) -> dict:
+        """Takes the snapshot of the resources that every status carries.
+
+        Args:
+            now: The time of the status.
+
+        Returns:
+            The dict {t, cpu_percent, rss_mb, sys_mem_used_gb, model, connections}, where connections lists every peer
+            in a pool with the round trip of its last ping (None before the first answer).
+        """
+        hosted = self.node.hosted
+        conn = self.node.conn
+        connections = []
+        for peer_id, pool in list(conn.peer_id_to_pool_name.items()):
+            connections.append({'peer': peer_id, 'pool': pool, 'rtt_ms': conn.get_rtt_ms(peer_id)})
+
+        # The class of the module that the processor wraps (a world has no processor)
+        model = None
+        if hosted.proc is not None:
+            model = type(hosted.proc.module).__name__
+        return {'t': now,
+                'cpu_percent': self.process.cpu_percent(interval=None),
+                'rss_mb': round(self.process.memory_info().rss / 2 ** 20, 1),
+                'sys_mem_used_gb': round(psutil.virtual_memory().used / 2 ** 30, 2),
+                'model': model,
+                'connections': connections}
 
     async def send(self, status: dict) -> None:
         """Sends one status to the inspector. (async)

@@ -342,6 +342,7 @@ class Session:
         self._ping_in_flight: bool = False
         self._ping_nonce: bytes = b""
         self._ping_deadline: float = 0.0
+        self.rtt_ms: float | None = None  # The round trip of the last answered ping, for the inspector
 
         # The send of a probe in flight (responder, while RECONNECTING), see _start_probe.
         self._probe_task: asyncio.Task | None = None
@@ -1673,6 +1674,7 @@ class Session:
         self._ping_in_flight = False
         if msg.get("ok"):
             self._consecutive_ping_failures = 0
+            self.rtt_ms = (time.monotonic() - self._last_ping_at) * 1000.  # The ping left at _last_ping_at
 
             # The answer to a probe: the peer still holds the Session, so the responder is
             # back. The proof is the one an accepted RESUME gives: the peer names our

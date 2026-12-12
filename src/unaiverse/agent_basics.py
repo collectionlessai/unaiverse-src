@@ -36,6 +36,7 @@ from unaiverse.streams.streamproxy import StreamProxy
 from unaiverse.networking.node.connpool import NodeConn
 from unaiverse.networking.node.profile import NodeProfile
 from unaiverse.streams.streams import Stream, BufferedStream
+from unaiverse.utils.inspector_events import inspector_events
 from unaiverse.networking.session.sess_msg import LOCAL_ERROR
 from unaiverse.streams.dataprops import DataProps, StreamType, TensorLabels
 from unaiverse.uai import (MAX_INBOX_PEERS, MAX_OUTPUT_BYTES, VIA_BLOCK, VIA_FREETEXT, AnswerOutcome,
@@ -674,6 +675,7 @@ class AgentBasics:
                   'completion_reason': CompletionReason.REJECTED.value,
                   'destination_state': None,
                   'data_tags': None}
+        inspector_events.add_message("msg_out", sender, Msg.INTERACTION_STATUS, status)
         if not (await self.node_conn.send(sender, channel_trail=None, content=status,
                                           content_type=Msg.INTERACTION_STATUS)):
             log.error(f"Could not tell {sender} that its interaction was rejected")
@@ -2022,9 +2024,10 @@ class AgentBasics:
                     my_peer_id: str = my_public_peer_id
                 else:
                     my_peer_id: str = my_private_peer_id
+                status = interaction.to_status_dict(status_generated_by=my_peer_id)
+                inspector_events.add_message("msg_out", interaction.requester, Msg.INTERACTION_STATUS, status)
                 ret = await self.node_conn.send(interaction.requester, channel_trail=None,
-                                                content=interaction.to_status_dict(status_generated_by=my_peer_id),
-                                                content_type=Msg.INTERACTION_STATUS)
+                                                content=status, content_type=Msg.INTERACTION_STATUS)
                 if not ret and self.node_conn.sends_are_queued:
 
                     # A full send queue refused it: the requester is behind, not gone (the Session tells that); its
@@ -3572,6 +3575,7 @@ class AgentBasics:
         at_least_one_completed = False
         correctly_contacted = []
         for _peer_id in interaction.target:
+            inspector_events.add_message("msg_out", _peer_id, Msg.INTERACTION, content)
             ret = await self.node_conn.send(_peer_id, channel_trail=None,
                                             content=content, content_type=Msg.INTERACTION)
             if ret:
