@@ -33,6 +33,7 @@ message StreamSample {
   SampleData data = 1;
   int32 data_tag = 2;
   optional string data_uuid = 3;
+  optional double t = 4;  // The time of the sample (clock.get_time() of the sender), read by the inspector
 }
 
 message SampleData {

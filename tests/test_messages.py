@@ -160,6 +160,16 @@ def test_stream_sample_text_roundtrip():
     assert back.content["t"]["data"] == "hello there"
 
 
+def test_stream_sample_time_travels_only_when_given():
+    """The time of a sample (t, which the inspector sends) round-trips; a sample without it keeps its old shape."""
+    with_time = {"data": "hi", "data_tag": 3, "data_uuid": None, "t": 1765540000.25}
+    msg = Msg(sender="s", content={"a": with_time, "b": _sample("no time")},
+              content_type=Msg.STREAM_SAMPLE, timestamp_net=FIXED_TS)
+    back = Msg.from_bytes(msg.to_bytes())
+    assert back.content["a"]["t"] == 1765540000.25
+    assert "t" not in back.content["b"]
+
+
 def test_stream_sample_file_roundtrip():
     """A STREAM_SAMPLE carrying a FileContainer round-trips as a FileContainer,
     preserving the raw bytes, filename and mime_type."""

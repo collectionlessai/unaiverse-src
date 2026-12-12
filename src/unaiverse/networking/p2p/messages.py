@@ -311,7 +311,8 @@ class Msg:
 
         Args:
             proto: The protobuf Message to fill.
-            samples_dict: The samples, stream name -> {data, data_tag, data_uuid}.
+            samples_dict: The samples, stream name -> {data, data_tag, data_uuid} and optionally t, the time of the
+                sample.
             streamed_keys: The FILE samples whose content is not put in the message (it travels next to it).
         """
         import io
@@ -333,6 +334,11 @@ class Msg:
             # Only set the field if the uuid is not None
             if uuid is not None:
                 stream_sample_pb.data_uuid = uuid
+
+            # The time of the sample is optional too (the inspector sends it, a node that does not know it ignores it)
+            t = sample_info.get('t')
+            if t is not None:
+                stream_sample_pb.t = t
 
             if isinstance(data, torch.Tensor):
 
@@ -369,7 +375,7 @@ class Msg:
             proto: The protobuf Message.
 
         Returns:
-            The samples, stream name -> {data, data_tag, data_uuid}.
+            The samples, stream name -> {data, data_tag, data_uuid}, plus t when the sender gave the time.
         """
         import io
         import gzip
@@ -429,6 +435,10 @@ class Msg:
                 'data_tag': sample_pb.data_tag,
                 'data_uuid': sample_pb.data_uuid if sample_pb.HasField("data_uuid") else None
             }
+
+            # Only the samples sent with a time get the key, the others keep the shape they always had
+            if sample_pb.HasField("t"):
+                py_dict[name]['t'] = sample_pb.t
         return py_dict
 
     @staticmethod

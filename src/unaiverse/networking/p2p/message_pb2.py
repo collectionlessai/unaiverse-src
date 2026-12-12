@@ -15,7 +15,7 @@ _sym_db = _symbol_database.Default()
 from google.protobuf import struct_pb2 as google_dot_protobuf_dot_struct__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\rmessage.proto\x12\x03p2p\x1a\x1cgoogle/protobuf/struct.proto\"\xe8\x01\n\x07Message\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x14\n\x0c\x63ontent_type\x18\x02 \x01(\t\x12\x0f\n\x07\x63hannel\x18\x03 \x01(\t\x12\x11\n\tpiggyback\x18\x04 \x01(\t\x12\x15\n\rtimestamp_net\x18\x05 \x01(\t\x12\x31\n\rstream_sample\x18\x06 \x01(\x0b\x32\x18.p2p.StreamSampleContentH\x00\x12\x16\n\x0cjson_content\x18\x07 \x01(\tH\x00\x12&\n\x0cstats_update\x18\x08 \x01(\x0b\x32\x0e.p2p.StatBatchH\x00\x42\t\n\x07\x63ontent\"\x90\x01\n\x13StreamSampleContent\x12\x36\n\x07samples\x18\x01 \x03(\x0b\x32%.p2p.StreamSampleContent.SamplesEntry\x1a\x41\n\x0cSamplesEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12 \n\x05value\x18\x02 \x01(\x0b\x32\x11.p2p.StreamSample:\x02\x38\x01\"e\n\x0cStreamSample\x12\x1d\n\x04\x64\x61ta\x18\x01 \x01(\x0b\x32\x0f.p2p.SampleData\x12\x10\n\x08\x64\x61ta_tag\x18\x02 \x01(\x05\x12\x16\n\tdata_uuid\x18\x03 \x01(\tH\x00\x88\x01\x01\x42\x0c\n\n_data_uuid\"\xb2\x01\n\nSampleData\x12&\n\x0btensor_data\x18\x01 \x01(\x0b\x32\x0f.p2p.TensorDataH\x00\x12$\n\nimage_data\x18\x02 \x01(\x0b\x32\x0e.p2p.ImageDataH\x00\x12\"\n\ttext_data\x18\x03 \x01(\x0b\x32\r.p2p.TextDataH\x00\x12\"\n\tfile_data\x18\x04 \x01(\x0b\x32\r.p2p.FileDataH\x00\x42\x0e\n\x0c\x64\x61ta_payload\"8\n\nTensorData\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\x0c\x12\r\n\x05\x64type\x18\x02 \x01(\t\x12\r\n\x05shape\x18\x03 \x03(\x05\"\x19\n\tImageData\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\x0c\"\x18\n\x08TextData\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\t\"@\n\x08\x46ileData\x12\x0f\n\x07\x63ontent\x18\x01 \x01(\x0c\x12\x10\n\x08\x66ilename\x18\x02 \x01(\t\x12\x11\n\tmime_type\x18\x03 \x01(\t\"j\n\nStatUpdate\x12\x0f\n\x07peer_id\x18\x01 \x01(\t\x12\x11\n\tstat_name\x18\x02 \x01(\t\x12\x11\n\ttimestamp\x18\x03 \x01(\x03\x12%\n\x05value\x18\x04 \x01(\x0b\x32\x16.google.protobuf.Value\"-\n\tStatBatch\x12 \n\x07updates\x18\x01 \x03(\x0b\x32\x0f.p2p.StatUpdateB\x0cZ\n./proto-gob\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\rmessage.proto\x12\x03p2p\x1a\x1cgoogle/protobuf/struct.proto\"\xe8\x01\n\x07Message\x12\x0e\n\x06sender\x18\x01 \x01(\t\x12\x14\n\x0c\x63ontent_type\x18\x02 \x01(\t\x12\x0f\n\x07\x63hannel\x18\x03 \x01(\t\x12\x11\n\tpiggyback\x18\x04 \x01(\t\x12\x15\n\rtimestamp_net\x18\x05 \x01(\t\x12\x31\n\rstream_sample\x18\x06 \x01(\x0b\x32\x18.p2p.StreamSampleContentH\x00\x12\x16\n\x0cjson_content\x18\x07 \x01(\tH\x00\x12&\n\x0cstats_update\x18\x08 \x01(\x0b\x32\x0e.p2p.StatBatchH\x00\x42\t\n\x07\x63ontent\"\x90\x01\n\x13StreamSampleContent\x12\x36\n\x07samples\x18\x01 \x03(\x0b\x32%.p2p.StreamSampleContent.SamplesEntry\x1a\x41\n\x0cSamplesEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12 \n\x05value\x18\x02 \x01(\x0b\x32\x11.p2p.StreamSample:\x02\x38\x01\"{\n\x0cStreamSample\x12\x1d\n\x04\x64\x61ta\x18\x01 \x01(\x0b\x32\x0f.p2p.SampleData\x12\x10\n\x08\x64\x61ta_tag\x18\x02 \x01(\x05\x12\x16\n\tdata_uuid\x18\x03 \x01(\tH\x00\x88\x01\x01\x12\x0e\n\x01t\x18\x04 \x01(\x01H\x01\x88\x01\x01\x42\x0c\n\n_data_uuidB\x04\n\x02_t\"\xb2\x01\n\nSampleData\x12&\n\x0btensor_data\x18\x01 \x01(\x0b\x32\x0f.p2p.TensorDataH\x00\x12$\n\nimage_data\x18\x02 \x01(\x0b\x32\x0e.p2p.ImageDataH\x00\x12\"\n\ttext_data\x18\x03 \x01(\x0b\x32\r.p2p.TextDataH\x00\x12\"\n\tfile_data\x18\x04 \x01(\x0b\x32\r.p2p.FileDataH\x00\x42\x0e\n\x0c\x64\x61ta_payload\"8\n\nTensorData\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\x0c\x12\r\n\x05\x64type\x18\x02 \x01(\t\x12\r\n\x05shape\x18\x03 \x03(\x05\"\x19\n\tImageData\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\x0c\"\x18\n\x08TextData\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\t\"@\n\x08\x46ileData\x12\x0f\n\x07\x63ontent\x18\x01 \x01(\x0c\x12\x10\n\x08\x66ilename\x18\x02 \x01(\t\x12\x11\n\tmime_type\x18\x03 \x01(\t\"j\n\nStatUpdate\x12\x0f\n\x07peer_id\x18\x01 \x01(\t\x12\x11\n\tstat_name\x18\x02 \x01(\t\x12\x11\n\ttimestamp\x18\x03 \x01(\x03\x12%\n\x05value\x18\x04 \x01(\x0b\x32\x16.google.protobuf.Value\"-\n\tStatBatch\x12 \n\x07updates\x18\x01 \x03(\x0b\x32\x0f.p2p.StatUpdateB\x0cZ\n./proto-gob\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -32,19 +32,19 @@ if _descriptor._USE_C_DESCRIPTORS == False:
   _globals['_STREAMSAMPLECONTENT_SAMPLESENTRY']._serialized_start=367
   _globals['_STREAMSAMPLECONTENT_SAMPLESENTRY']._serialized_end=432
   _globals['_STREAMSAMPLE']._serialized_start=434
-  _globals['_STREAMSAMPLE']._serialized_end=535
-  _globals['_SAMPLEDATA']._serialized_start=538
-  _globals['_SAMPLEDATA']._serialized_end=716
-  _globals['_TENSORDATA']._serialized_start=718
-  _globals['_TENSORDATA']._serialized_end=774
-  _globals['_IMAGEDATA']._serialized_start=776
-  _globals['_IMAGEDATA']._serialized_end=801
-  _globals['_TEXTDATA']._serialized_start=803
-  _globals['_TEXTDATA']._serialized_end=827
-  _globals['_FILEDATA']._serialized_start=829
-  _globals['_FILEDATA']._serialized_end=893
-  _globals['_STATUPDATE']._serialized_start=895
-  _globals['_STATUPDATE']._serialized_end=1001
-  _globals['_STATBATCH']._serialized_start=1003
-  _globals['_STATBATCH']._serialized_end=1048
+  _globals['_STREAMSAMPLE']._serialized_end=557
+  _globals['_SAMPLEDATA']._serialized_start=560
+  _globals['_SAMPLEDATA']._serialized_end=738
+  _globals['_TENSORDATA']._serialized_start=740
+  _globals['_TENSORDATA']._serialized_end=796
+  _globals['_IMAGEDATA']._serialized_start=798
+  _globals['_IMAGEDATA']._serialized_end=823
+  _globals['_TEXTDATA']._serialized_start=825
+  _globals['_TEXTDATA']._serialized_end=849
+  _globals['_FILEDATA']._serialized_start=851
+  _globals['_FILEDATA']._serialized_end=915
+  _globals['_STATUPDATE']._serialized_start=917
+  _globals['_STATUPDATE']._serialized_end=1023
+  _globals['_STATBATCH']._serialized_start=1025
+  _globals['_STATBATCH']._serialized_end=1070
 # @@protoc_insertion_point(module_scope)

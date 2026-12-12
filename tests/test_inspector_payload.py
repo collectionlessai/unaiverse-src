@@ -118,6 +118,28 @@ def test_the_status_names_the_edge_of_the_action_that_runs(harness_clock):
     asyncio.run(_scenario())
 
 
+def test_samples_carry_the_time_they_were_set(harness_clock):
+    async def _scenario():
+        node, agent, sent = _inspected_agent()
+        samples = []
+
+        async def record(peer_id, channel_trail, content_type, content=None, **kwargs):
+            if content_type == Msg.STREAM_SAMPLE:
+                samples.append(Msg.from_bytes(Msg(sender="A-pub", content=content, content_type=content_type,
+                                                  channel="x").to_bytes()).content)
+            return True
+        node.conn.send = record
+
+        name, stream = next(iter(agent.known_streams["A-pub::dm:processor"].items()))
+        stream.set("hello")
+        await node.inspector.send_samples()
+
+        assert samples[0][name]["data"] == "hello"
+        assert samples[0][name]["t"] == stream.get_timestamp() == clock.get_cycle_time()
+
+    asyncio.run(_scenario())
+
+
 def test_commands_are_answered_in_the_next_status(harness_clock):
     async def _scenario():
         node, agent, sent = _inspected_agent()

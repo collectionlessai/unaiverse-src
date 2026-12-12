@@ -323,7 +323,7 @@ class Inspector:
 
                 log.debug(f"[Inspector.send_samples] Preparing to send stream samples from {net_hash}, {name}")
                 content[(peer_id + "|" + name) if peer_id not in my_peer_ids else name] = \
-                    {'data': data, 'data_tag': stream.get_tag(), 'data_uuid': None}
+                    {'data': data, 'data_tag': stream.get_tag(), 'data_uuid': None, 't': stream.get_timestamp()}
 
             # Checking if there is something valid in this group of streams to send to inspector
             if not something_to_send:
