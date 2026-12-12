@@ -100,6 +100,7 @@ class FakeHosted:
         self.proc = _FakeRef()
         self.behav = _FakeBehav()
         self.behav_lone_wolf = _FakeBehav()
+        self.is_world = False
         self.accepted_roles = []
         self.world_data_clears = 0
         # in_world() reads the role bit (bit0) on the real agent; mirror it here so the

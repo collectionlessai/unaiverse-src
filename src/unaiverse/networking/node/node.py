@@ -3005,7 +3005,7 @@ class Node:
                 log.misc("Received a command from the inspector...")
 
                 if sender_is_inspector and self.inspector.activated:
-                    await self.inspector.handle_command(msg.content['cmd'], msg.content['arg'])
+                    await self.inspector.handle_command(msg.content['cmd'], msg.content['arg'], msg.content.get('id'))
                 else:
                     log.error("Inspector command was not sent by the expected inspector node ID "
                               "or the inspector was not yet activated (Msg.INSPECT_ON not received yet)")
@@ -4798,7 +4798,8 @@ class Node:
                                            sender_inspector_mode_on)
 
                     if sender_is_inspector:
-                        await self.inspector.handle_command(msg.content['cmd'], msg.content['arg'])
+                        await self.inspector.handle_command(msg.content['cmd'], msg.content['arg'],
+                                                            msg.content.get('id'))
                     else:
                         log.error(
                             "Inspector command was not sent by the expected inspector node ID "

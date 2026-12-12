@@ -115,14 +115,25 @@ class HybridStateMachine:
             self.welcome_msg = None
             self.welcome_msg_with_wildcards = None
 
-    def to_dict(self) -> dict:
+    def to_dict(self, with_ids: bool = False) -> dict:
         """Serializes the state machine's current configuration into a dictionary. This includes its states,
         transitions, roles, and the current action being executed. It is useful for saving the state of the machine or
         for logging its status in a structured format.
 
+        Args:
+            with_ids: If True, the action of every edge also carries its id (the inspector needs it to tell apart two
+                edges with the same action). The saved files keep the default False.
+
         Returns:
             A dictionary representation of the state machine's properties.
         """
+
+        def edge(act: Action, to_state: str) -> dict:
+            """One edge of the machine, with the id of its action when asked."""
+            on = act.to_dict()
+            if with_ids:
+                on["id"] = act.id
+            return {"on": on, "goto": to_state}
 
         # Inverting the organization of the transition matrix, and considering teleport actions only
         teleport_inv_transitions = {}
@@ -210,20 +221,14 @@ class HybridStateMachine:
                 state.name: state.to_dict() for state in self.__id_to_state
             },
             'transitions': {
-                from_state: [{
-                    "on": act.to_dict(),
-                    "goto": to_state
-                } for to_state, action_list in to_states.items()
-                    for act in action_list if not act.is_teleport()
-                ] for from_state, to_states in self.transitions.items() if len(to_states) > 0
+                from_state: [edge(act, to_state) for to_state, action_list in to_states.items()
+                             for act in action_list if not act.is_teleport()
+                             ] for from_state, to_states in self.transitions.items() if len(to_states) > 0
             },
             'teleports': {
-                from_state: [{
-                    "on": act.to_dict(),
-                    "goto": to_state
-                } for to_state, action_list in to_states.items()
-                    for act in action_list
-                ] for from_state, to_states in teleport_transitions.items() if len(to_states) > 0
+                from_state: [edge(act, to_state) for to_state, action_list in to_states.items()
+                             for act in action_list
+                             ] for from_state, to_states in teleport_transitions.items() if len(to_states) > 0
             }
         }
 

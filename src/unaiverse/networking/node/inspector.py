@@ -12,7 +12,9 @@
                  Code Repositories:  https://github.com/collectionlessai/
                  Main Developers:    Stefano Melacci (Project Leader), Christian Di Maio, Tommaso Guidi
 """
+import json
 from typing import TYPE_CHECKING
+from unaiverse.clock import clock
 from unaiverse.utils.logger import log
 from unaiverse.streams.streams import DataProps
 from unaiverse.networking.p2p.messages import Msg
@@ -20,6 +22,7 @@ from unaiverse.networking.session.sess_msg import WORLD_DISENGAGEMENT
 
 # This import ONLY happens during IDE/Type inspection (node.py imports this file)
 if TYPE_CHECKING:
+    from unaiverse.hsm.hsm import HybridStateMachine
     from unaiverse.networking.node.node import Node
 
 
@@ -49,10 +52,13 @@ class Inspector:
         # What the last status carried, so that the large parts go out only when they change
         self.cache = Inspector.empty_cache()
 
+        # The answers to the commands received since the last status, which carries them
+        self.acks = []
+
     @staticmethod
     def empty_cache() -> dict:
         """The cache of a new inspector, which has received nothing yet."""
-        return {"behav": None, "known_streams_count": 0, "all_agents_count": 0}
+        return {"behav": None, "known_streams_count": 0, "all_agents": None}
 
     def activate(self, peer_id: str) -> None:
         """Starts feeding the inspector that sent INSPECT_ON from this peer.
@@ -63,6 +69,9 @@ class Inspector:
         self.activated = True
         log.inspector_enabled(True)
         self.peer_id = peer_id
+
+        # A new view knows nothing yet: the next status sends the machine and the profiles again
+        self.cache = Inspector.empty_cache()
         log.misc("Inspector activated")
 
     def drop_if_gone(self) -> None:
@@ -84,32 +93,36 @@ class Inspector:
         self.cache = Inspector.empty_cache()
         log.misc("Inspector disconnected")
 
-    async def handle_command(self, cmd: str, arg: str | None) -> None:
-        """Handles commands received from an inspector node. (async)
+    async def handle_command(self, cmd: str, arg: str | None, cmd_id: str | None = None) -> None:
+        """Handles commands received from an inspector node and keeps the answer for the next status. (async)
 
         Args:
             cmd: The command string.
             arg: The argument for the command, or None if no argument is provided.
+            cmd_id: The id that the inspector gave to the command, which comes back in the answer (None from an
+                inspector that sends no id).
         """
         node = self.node
         log.misc(f"Handling inspector message {cmd}, with arg {arg}")
+        error = None
 
         if arg is not None and not isinstance(arg, str):
-            log.error("Expecting a string argument from the inspector!")
+            error = "Expecting a string argument from the inspector!"
         else:
             if cmd == "ask_to_join_world":
                 log.user(f"Inspector asked to join world: {arg}")
                 if arg is None:
-                    log.error("Missing inspector arguments!")
-                else:
-                    await node.ask_to_join_world(node_name=arg)
+                    error = "Missing inspector arguments!"
+                elif await node.ask_to_join_world(node_name=arg) is None:
+                    error = f"Could not ask to join the world {arg}"
             elif cmd == "ask_to_get_in_touch":
                 log.user(f"Inspector asked to get in touch with an agent: {arg}")
-                await node.ask_to_get_in_touch(node_name=arg, public=True)
+                if await node.ask_to_get_in_touch(node_name=arg, public=True) is None:
+                    error = f"Could not get in touch with {arg}"
             elif cmd == "leave":
                 log.user(f"Inspector asked to leave an agent: {arg}")
                 if arg is None:
-                    log.error("Missing inspector arguments!")
+                    error = "Missing inspector arguments!"
                 else:
                     await node.purge(arg, reason=WORLD_DISENGAGEMENT)
             elif cmd == "leave_world":
@@ -124,53 +137,102 @@ class Inspector:
             elif cmd == "save":
                 log.user("Inspector asked to save")
                 if arg is None:
-                    log.error("Missing inspector arguments!")
+                    error = "Missing inspector arguments!"
                 else:
                     node.hosted.save(arg)
             else:
-                log.error(f"Unknown inspector command: {cmd}")
+                error = f"Unknown inspector command: {cmd}"
 
-    async def send_status(self) -> None:
-        """Sends status updates and data to the connected inspector node. (async)"""
+        if error is not None:
+            log.error(error)
+        self.acks.append({'id': cmd_id, 'cmd': cmd, 'ok': error is None, 'error': error, 't': clock.get_time()})
+
+    def running_machine(self) -> tuple[str, "HybridStateMachine | None"]:
+        """Tells which machine the hosted entity runs now, the world one first.
+
+        Returns:
+            The name of the machine ("world" or "lone_wolf") and the machine (None if the node has none).
+        """
+        hosted = self.node.hosted
+
+        # An agent runs both machines in a world (behave() ticks the world one first) and only the lone-wolf one
+        # outside; a world node has only its own machine
+        if hosted.is_world or hosted.in_world():
+            return "world", hosted.behav
+        return "lone_wolf", hosted.behav_lone_wolf
+
+    @staticmethod
+    def machine_status(name: str, machine: "HybridStateMachine") -> dict:
+        """Tells where the machine is: the state, and the action that runs with the state it goes to.
+
+        Args:
+            name: The name of the machine ("world" or "lone_wolf").
+            machine: The machine.
+
+        Returns:
+            The dict {machine, state, action, to, step}: action is the id of an edge of to_dict(with_ids=True), or
+            None when no action runs.
+        """
+
+        # While an action runs the machine sits in the limbo state, which is the state the action leaves from
+        state = machine.get_state_name(consider_limbo=True)
+        action = machine.get_action()
+        to = None
+        if action is not None and state is not None:
+            for to_state, actions in machine.transitions[state].items():
+                if any(a is action for a in actions):
+                    to = to_state
+        return {'machine': name, 'state': state, 'action': action.id if action is not None else None, 'to': to,
+                'step': machine.get_action_step_idx()}
+
+    def changed_profiles(self) -> dict | None:
+        """Gives the profiles of the known agents if the set of agents changed since the last status.
+
+        Returns:
+            The profiles by peer ID (with the world host in a world), or None when nothing changed.
+        """
         node = self.node
         hosted = node.hosted
 
-        # Collecting console
-        console = log.get_inspector_console()
+        # The peers and not their count: a partner replaced by another one changes the set
+        if self.cache['all_agents'] == set(hosted.all_agents):
+            return None
+        self.cache['all_agents'] = set(hosted.all_agents)
 
-        # Collecting the HSM
-        if self.cache['behav'] != hosted.behav:
-            self.cache['behav'] = hosted.behav
-            behav = str(hosted.behav)
-        else:
-            behav = None
+        all_agents_profiles = {k: v.get_all_profile() for k, v in hosted.all_agents.items()}
 
-        # Collecting status of the HSM
-        if hosted.behav is not None:
-            _behav = hosted.behav
-            state = _behav.get_state().id if _behav.get_state() is not None else None
-            action = _behav.get_action().id if _behav.get_action() is not None else None
-            behav_status = {'state': state, 'action': action,
-                            'state_with_action': _behav.get_state().has_action()
-                            if (state is not None) else False}
-        else:
-            behav_status = None
+        # Inspector expects also to have access to the profile of the world,
+        # so we patch this thing by adding it here. This is the REMOTE world-host's
+        # peer-id (conn.get_world_node_peer_id), NOT our own local world peer-id
+        # (node.get_world_peer_id / conn.world_peer_id).
+        world_node_peer_id = node.conn.get_world_node_peer_id()
+        if hosted.in_world() and world_node_peer_id is not None:
+            all_agents_profiles[world_node_peer_id] = hosted.world_profile.get_all_profile()
+        return all_agents_profiles
 
-        # Collecting known agents
-        if self.cache['all_agents_count'] != len(hosted.all_agents):
-            self.cache['all_agents_count'] = len(hosted.all_agents)
+    async def send_status(self) -> None:
+        """Sends status updates and data to the connected inspector node. (async)
 
-            all_agents_profiles = {k: v.get_all_profile() for k, v in hosted.all_agents.items()}
+        The status has "v": 2. The machine and the profiles are large and go in a status of their own only when they
+        change, so that a normal status stays small: the inspector keeps the last value of a part that arrives null.
+        """
+        node = self.node
+        hosted = node.hosted
+        now = clock.get_time()
+        machine_name, machine = self.running_machine()
 
-            # Inspector expects also to have access to the profile of the world,
-            # so we patch this thing by adding it here. This is the REMOTE world-host's
-            # peer-id (conn.get_world_node_peer_id), NOT our own local world peer-id
-            # (node.get_world_peer_id / conn.world_peer_id).
-            world_node_peer_id = node.conn.get_world_node_peer_id()
-            if hosted.in_world() and world_node_peer_id is not None:
-                all_agents_profiles[world_node_peer_id] = hosted.world_profile.get_all_profile()
-        else:
-            all_agents_profiles = None
+        # The machine, the first time and when the agent moves to the other one (a world gives a new one with a role)
+        behav = None
+        if self.cache['behav'] is not machine:
+            self.cache['behav'] = machine
+            if machine is not None:
+
+                # A string as before, and an argument of an action that JSON cannot hold travels as its text
+                behav = json.dumps(machine.to_dict(with_ids=True), default=str)
+        all_agents_profiles = self.changed_profiles()
+        if behav is not None or all_agents_profiles is not None:
+            await self.send({'v': 2, 't': now, 'machine': machine_name, 'behav': behav,
+                             'all_agents_profiles': all_agents_profiles})
 
         # Collecting known streams info
         if self.cache['known_streams_count'] != len(hosted.known_streams):
@@ -180,20 +242,35 @@ class Inspector:
         else:
             known_streams_props = None
 
-        # Packing console, HSM status, and possibly HSM
-        console_behav_status_and_behav = {'console': console,
-                                          'behav': behav,
-                                          'behav_status': behav_status,
-                                          'all_agents_profiles': all_agents_profiles,
-                                          'known_streams_props': known_streams_props}
+        behav_status = None
+        if machine is not None:
+            behav_status = Inspector.machine_status(machine_name, machine)
 
-        # Sending console, HSM status, and possibly HSM to the inspector
-        if not (await node.conn.send(self.peer_id, channel_trail=None,
-                                     content_type=Msg.CONSOLE_AND_BEHAV_STATUS,
-                                     content=console_behav_status_and_behav)):
+        # The normal status (behav and all_agents_profiles stay null for the inspectors that read them here)
+        acks = self.acks
+        self.acks = []
+        await self.send({'v': 2, 't': now, 'paused': self.told_to_pause, 'acks': acks,
+                         'console': log.get_inspector_console(),
+                         'behav': None,
+                         'behav_status': behav_status,
+                         'all_agents_profiles': None,
+                         'known_streams_props': known_streams_props})
+        await self.send_samples()
+
+    async def send(self, status: dict) -> None:
+        """Sends one status to the inspector. (async)
+
+        Args:
+            status: The content of the CONSOLE_AND_BEHAV_STATUS message.
+        """
+        if not (await self.node.conn.send(self.peer_id, channel_trail=None,
+                                          content_type=Msg.CONSOLE_AND_BEHAV_STATUS, content=status)):
             log.error("Failed to send data to the inspector")
 
-        # Sending stream data (not pubsub) to the inspector
+    async def send_samples(self) -> None:
+        """Sends the new sample of each stream (not pubsub) to the inspector, one message per group. (async)"""
+        node = self.node
+        hosted = node.hosted
         my_peer_ids = (node.get_public_peer_id(), node.get_world_peer_id())
         for net_hash, streams_dict in list(hosted.known_streams.items()):  # A copy: the loop awaits
             peer_id = DataProps.peer_id_from_net_hash(net_hash)
@@ -207,17 +284,17 @@ class Inspector:
                 if data is not None:
                     something_to_send = True
 
-                log.debug(f"[Inspector.send_status] Preparing to send stream samples from {net_hash}, {name}")
+                log.debug(f"[Inspector.send_samples] Preparing to send stream samples from {net_hash}, {name}")
                 content[(peer_id + "|" + name) if peer_id not in my_peer_ids else name] = \
                     {'data': data, 'data_tag': stream.get_tag(), 'data_uuid': None}
 
             # Checking if there is something valid in this group of streams to send to inspector
             if not something_to_send:
-                log.debug(f"[Inspector.send_status] No stream samples to send to inspector for {net_hash}, "
+                log.debug(f"[Inspector.send_samples] No stream samples to send to inspector for {net_hash}, "
                           f"all internal streams returned None")
                 continue
 
-            log.debug(f"[Inspector.send_status] Sending samples of {net_hash} by direct message, to inspector")
+            log.debug(f"[Inspector.send_samples] Sending samples of {net_hash} by direct message, to inspector")
             name_or_group = DataProps.name_or_group_from_net_hash(net_hash)
             if not (await node.conn.send(self.peer_id, channel_trail=name_or_group,
                                          content_type=Msg.STREAM_SAMPLE, content=content)):

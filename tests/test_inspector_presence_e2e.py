@@ -180,12 +180,13 @@ def test_control_session_runs_on_status_pause_play_and_leave(stepped_clock, root
         assert INSPECTOR_PEER not in node.hosted.all_agents
         assert node.hosted.added == []
 
-        # The status (the shell has no HSM and no streams)
+        # The status (the shell has no HSM and no streams): the profiles go first in a status of their own
         node.hosted.behav = None
+        node.hosted.behav_lone_wolf = None
         node.hosted.known_streams = {}
         await node.inspector.send_status()
         sent = [msg for _, msg in inspector.p2p.sent if msg.content_type == Msg.CONSOLE_AND_BEHAV_STATUS]
-        assert len(sent) == 1
+        assert len(sent) == 2
         assert INSPECTOR_PEER not in (sent[0].content["all_agents_profiles"] or {})
 
         inspector.say(Msg.INSPECT_CMD, {"cmd": "pause", "arg": None})
