@@ -14,6 +14,7 @@ class Custom:
     SEND_ALIVE_EVERY = 2.5 * 60.  # Seconds
     SAVE_STATS_EVERY = 10.  # Seconds
     SEND_STATS_EVERY = 30.  # Seconds (warning: modified in Node constructor!)
+    SEND_INSPECTOR_STATUS_EVERY = 1.  # Seconds between two status messages to the inspector (light on a relayed link)
     SAVE_CHECKPOINT_EVERY = -1.  # When negative, means "do not save" (warning: modified by means in Node constructor!)
     SLOW_DOWN_CLOCK_AFTER = 10.0  # Seconds without networks exchanges and 0 interaction (stats are not considered)
     SLOW_CLOCK_DELTA = 2.0  # Clock delta when running in slow-mode

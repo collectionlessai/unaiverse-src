@@ -461,6 +461,7 @@ def build_real_agent_node(peer_id: str, proc: Callable | None,
     node.conn = conn
     node.profile = profile
     node._interact_mode_opts = None
+    node.inspector_session_peers = set()
     return node, agent
 
 

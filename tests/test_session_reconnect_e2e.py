@@ -35,7 +35,7 @@ def _make_sm(p2p, local_peer_id, node_id):
         p2p_name=NodeConn.P2P_PUBLIC,
         local_peer_id=local_peer_id,
         local_node_id=node_id,
-        local_profile_factory=lambda: {"node_id": node_id, "ver": "test"},
+        local_profile_factory=lambda peer_id: {"node_id": node_id, "ver": "test"},
     )
 
 

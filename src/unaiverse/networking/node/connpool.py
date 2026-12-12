@@ -291,6 +291,10 @@ class NodeConn:
         # membership but an orthogonal, currently-inert chat exception.
         self.inspector_peer_id = None
 
+        # The peers this node inspects (a control session opened by the human node): the messages sent to them carry
+        # the inspector bit "1" after the token, which the receiver reads as "comes from my inspector"
+        self.inspected_peer_ids = set()
+
         # role_to_peer_ids and peer_id_to_addrs stay Coordinator-owned and do NOT descend
         # into sm_world with the world membership. role_to_peer_ids is the inverse
         # index of peer_id_to_misc (the global cross-pool taxonomy, kept here) and set_role
@@ -471,6 +475,18 @@ class NodeConn:
             token: The new token string.
         """
         self.__token = token
+
+    def set_inspected_peer(self, peer_id: str, inspected: bool) -> None:
+        """Turns the inspector bit on or off for the messages sent to a peer.
+
+        Args:
+            peer_id: The peer this node inspects (or stops inspecting).
+            inspected: True to send it the bit "1", False to go back to "0".
+        """
+        if inspected:
+            self.inspected_peer_ids.add(peer_id)
+        else:
+            self.inspected_peer_ids.discard(peer_id)
 
     async def verify_token(self, token: str, peer_id: str) -> tuple[str | None, str | None]:
         """Verifies a received token using the provided public key (async).
@@ -938,7 +954,7 @@ class NodeConn:
                   content_type=content_type,
                   content=content,
                   channel=channel,
-                  piggyback=self.__token + "0")  # Adding inspector-mode bit (dummy bit here)
+                  piggyback=self.__token + ("1" if peer_id in self.inspected_peer_ids else "0"))
 
         # Hand the Msg object to the SM; the codec and the thread offload live in P2P.
         try:
@@ -952,7 +968,7 @@ class NodeConn:
             return False
 
     def attach_session_policy(self, p2p_u: P2P, p2p_w: P2P,
-                              local_profile_factory: Callable[[], dict], decision_hook: Callable | None,
+                              local_profile_factory: Callable[[str], dict], decision_hook: Callable | None,
                               token_factory: Callable[[], str] | None = None,
                               address_lookup: Callable | None = None) -> None:
         """Take the two transport handles and build the two per-instance SessionManagers,
@@ -2085,7 +2101,7 @@ class NodeConn:
                   content_type=content_type,
                   content=content,
                   channel=channel,
-                  piggyback=self.__token + "0")  # Adding inspector-mode bit (dummy bit here)
+                  piggyback=self.__token + ("1" if peer_id in self.inspected_peer_ids else "0"))
 
         # Hand the Msg object to the SM; the codec and the thread offload live in P2P. With the send queues on, True
         # means queued (in order, after what was queued before), and a full queue refuses at once

@@ -28,7 +28,7 @@ def test_lookup_reaches_the_initiators_of_the_public_instance_only():
     conn = NodeConn(max_connections=16, is_world_node=False, public_key=None, token=None,
                     local_node_id="n")
     conn.attach_session_policy(p2p_u=_FakeP2P("pub"), p2p_w=_FakeP2P("world"),
-                               local_profile_factory=lambda: {}, decision_hook=None,
+                               local_profile_factory=lambda peer_id: {}, decision_hook=None,
                                address_lookup=_lookup)
     public = conn._sm_public.ensure(PEER, ["/ip4/127.0.0.1/tcp/1/p2p/" + PEER])
     world = conn._sm_world.ensure(PEER, ["/ip4/127.0.0.1/tcp/2/p2p/" + PEER])

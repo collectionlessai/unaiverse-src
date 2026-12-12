@@ -55,7 +55,7 @@ def _make_sm(p2p: object, local_peer_id: str, node_id: str) -> SessionManager:
         The SessionManager.
     """
     return SessionManager(p2p=p2p, p2p_name=NodeConn.P2P_PUBLIC, local_peer_id=local_peer_id,
-                          local_node_id=node_id, local_profile_factory=lambda: {"node_id": node_id, "ver": "test"})
+                          local_node_id=node_id, local_profile_factory=lambda peer_id: {"node_id": node_id, "ver": "test"})
 
 
 def _install_clock(monkeypatch: pytest.MonkeyPatch, clock: _FakeClock) -> None:

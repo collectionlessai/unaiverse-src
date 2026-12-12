@@ -202,7 +202,7 @@ def _conn(queued: bool = True) -> tuple[NodeConn, WireP2P, WireP2P]:
     cls = _QueuedP2P if queued else WireP2P
     p2p_u, p2p_w = cls("12D3KooWSelfPublic", "pub"), cls("12D3KooWSelfWorld", "prv")
     conn = NodeConn(max_connections=8, is_world_node=False, public_key=None, token="t", local_node_id="me")
-    conn.attach_session_policy(p2p_u=p2p_u, p2p_w=p2p_w, local_profile_factory=lambda: {},
+    conn.attach_session_policy(p2p_u=p2p_u, p2p_w=p2p_w, local_profile_factory=lambda peer_id: {},
                                decision_hook=lambda *a: True)
     return conn, p2p_u, p2p_w
 
@@ -462,7 +462,7 @@ def _tracked_conn(monkeypatch: object, queued: bool = True) -> tuple:
     else:
         p2p_u, p2p_w = _SyncP2P("12D3KooWSelfPublic", "pub"), _SyncP2P("12D3KooWSelfWorld", "prv")
         conn = NodeConn(max_connections=8, is_world_node=False, public_key=None, token="t", local_node_id="me")
-        conn.attach_session_policy(p2p_u=p2p_u, p2p_w=p2p_w, local_profile_factory=lambda: {},
+        conn.attach_session_policy(p2p_u=p2p_u, p2p_w=p2p_w, local_profile_factory=lambda peer_id: {},
                                    decision_hook=lambda *a: True)
     sm = conn._sm_public
     monkeypatch.setattr(conn, "_sm_of", lambda peer_id: sm)

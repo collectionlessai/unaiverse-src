@@ -131,14 +131,14 @@ def test_world_join_full_handoff():
     joiner_profile = {"node_id": "joiner-node", "dynamic": {"private_peer_id": joiner_world_id}}
     host_profile = {"node_id": "host-node", "dynamic": {"private_peer_id": host_world_id}}
     j_pub = SessionManager(joiner.public, NodeConn.P2P_PUBLIC, joiner_pub_id, "joiner-node",
-                           local_profile_factory=lambda: joiner_profile)
+                           local_profile_factory=lambda peer_id: joiner_profile)
     j_world = SessionManager(joiner.world, NodeConn.P2P_WORLD, joiner_world_id, "joiner-node",
-                             local_profile_factory=lambda: joiner_profile)
+                             local_profile_factory=lambda peer_id: joiner_profile)
     h_pub = SessionManager(host.public, NodeConn.P2P_PUBLIC, host_pub_id, "host-node",
-                           local_profile_factory=lambda: host_profile,
+                           local_profile_factory=lambda peer_id: host_profile,
                            decision_hook=_host_decision_hook)
     h_world = SessionManager(host.world, NodeConn.P2P_WORLD, host_world_id, "host-node",
-                             local_profile_factory=lambda: host_profile,
+                             local_profile_factory=lambda peer_id: host_profile,
                              decision_hook=_host_decision_hook)
 
     managers = {

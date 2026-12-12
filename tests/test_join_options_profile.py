@@ -23,7 +23,7 @@ def _node(options: dict | None) -> types.SimpleNamespace:
 
 def test_join_options_become_temporary_profile_entries():
     node = _node({"node_name": "W", "addresses": None, "node_id": None, "role_preference": "student_isolated"})
-    offered = Node._offered_profile(node)
+    offered = Node._offered_profile(node, "peer")
     assert offered["dynamic"]["tmp_role_preference"] == "student_isolated"
     assert not any(k in offered["dynamic"] for k in ("tmp_node_name", "tmp_addresses", "tmp_node_id"))
     assert "tmp_role_preference" not in node.profile.data["dynamic"]  # The live profile is left as it is
@@ -32,4 +32,4 @@ def test_join_options_become_temporary_profile_entries():
 def test_without_a_join_or_options_the_profile_is_offered_as_it_is():
     for options in (None, {"node_name": "W", "addresses": None, "node_id": None}):
         node = _node(options)
-        assert Node._offered_profile(node) is node.profile.data
+        assert Node._offered_profile(node, "peer") is node.profile.data

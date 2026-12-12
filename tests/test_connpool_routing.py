@@ -353,7 +353,7 @@ def _make_node_conn():
                     local_node_id="n")
     # Build the per-instance SessionManagers (update() routes through sm.reconcile); the
     # transports are handed to attach_session_policy now, not to the constructor.
-    conn.attach_session_policy(p2p_u=pub, p2p_w=world, local_profile_factory=lambda: {}, decision_hook=None)
+    conn.attach_session_policy(p2p_u=pub, p2p_w=world, local_profile_factory=lambda peer_id: {}, decision_hook=None)
     return conn, pub, world
 
 
