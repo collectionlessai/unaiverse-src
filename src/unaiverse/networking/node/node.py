@@ -489,7 +489,7 @@ class Node:
         # is_peer_session_pending).
         # The responder decision policy is late-bound through self._decision_policy so a
         # runtime set_decision_policy() propagates to every Session, existing or future:
-        # the hook injected into each Session is a thin lambda that re-reads the current
+        # the hook injected into each Session is _decide_offer, which re-reads the current
         # policy on every call, instead of the bound method frozen once at attach time.
         self._decision_policy = self._session_decision_hook
 
@@ -499,7 +499,7 @@ class Node:
             p2p_u=p2p_u,
             p2p_w=p2p_w,
             local_profile_factory=self._offered_profile,
-            decision_hook=lambda *a: self._decision_policy(*a),
+            decision_hook=self._decide_offer,
             token_factory=lambda: self.node_token,
             address_lookup=self._lookup_node_addresses,
         )
@@ -2048,7 +2048,8 @@ class Node:
     def set_decision_policy(self, policy: Callable | None) -> None:
         """Override the responder decision policy at runtime. The new policy takes effect on
         the next inbound PROFILE_OFFER for every Session, existing or future (the Sessions
-        hold a lambda that re-reads self._decision_policy on each call, not a frozen hook).
+        call _decide_offer, which re-reads self._decision_policy on each call). The recognition
+        of the inspector's control session happens in _decide_offer and does not depend on it.
 
         Args:
             policy: an async callable with the same signature as _session_decision_hook,
@@ -2332,10 +2333,13 @@ class Node:
         self.__keyboard_to_stdin(public, peer_id, file=FileContainer.from_path(path))
         log.user(f"*** Sending the file {os.path.basename(path)} ({os.path.getsize(path)} bytes) ***")
 
-    def _offered_profile(self) -> dict:
+    def _offered_profile(self, peer_id: str) -> dict:
         """The profile this node offers in the handshake of a Session (PROFILE_OFFER). While joining a world, the
         options of the join (as role_preference in run(join_world=..., role_preference=...)) travel in it as
         temporary entries of the dynamic profile, "tmp_<option>", which the world reads in assign_role and then drops.
+
+        Args:
+            peer_id: The peer of the Session (a Python node offers the same profile to every peer).
 
         Returns:
             The profile (a copy when temporary entries are added).
@@ -3293,6 +3297,24 @@ class Node:
 
         return True
 
+    async def _decide_offer(self, peer_id: str, remote_node_id: str | None, remote_profile: dict, p2p_name: str,
+                            verified_claims: VerifiedTokenClaims | None = None) -> ProfileDecisionResult:
+        """The decision hook the Sessions call on an inbound PROFILE_OFFER (async). It recognises the control session
+        of the inspector, then asks the decision policy, which set_decision_policy may replace: the recognition stays
+        out of it, so a replaced policy cannot turn it off.
+
+        The inspector asks for a control session with tmp_inspector in its offer. remote_node_id is the node-id the
+        root attested, so no other node can open one. A plain offer of the same node is a normal peer again.
+        """
+        inspector_node_id = self.profile.get_static_profile()['inspector_node_id']
+        asks_control = (remote_profile.get('dynamic') or {}).get('tmp_inspector') is True
+        if (self.node_type is Node.AGENT and remote_node_id is not None and remote_node_id == inspector_node_id and
+                asks_control):
+            self.inspector_session_peers.add(peer_id)
+        else:
+            self.inspector_session_peers.discard(peer_id)
+        return await self._decision_policy(peer_id, remote_node_id, remote_profile, p2p_name, verified_claims)
+
     async def _session_decision_hook(self, peer_id: str, remote_node_id: str | None, remote_profile: dict,
                                      p2p_name: str,
                                      verified_claims: VerifiedTokenClaims | None = None) -> ProfileDecisionResult:
@@ -3430,15 +3452,6 @@ class Node:
             return ProfileDecisionResult(accepted=True, world_grant=spec)
 
         # Agent host
-        # The inspector asks for a control session with tmp_inspector in its offer; remote_node_id is the node-id
-        # the root attested, so no other node can open one. A plain offer of the same node is a normal peer again
-        inspector_node_id = self.profile.get_static_profile()['inspector_node_id']
-        if (remote_node_id is not None and remote_node_id == inspector_node_id and
-                profile.get_dynamic_profile().get('tmp_inspector') is True):
-            self.inspector_session_peers.add(peer_id)
-        else:
-            self.inspector_session_peers.discard(peer_id)
-
         # v1: accept (allow-list already gated above). Custom hosted.evaluate_profile
         # / certified / cv_hash gating returns with the deferred auth model.
         return ProfileDecisionResult(accepted=True)

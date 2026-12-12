@@ -18,7 +18,7 @@ def _run(coro):
 def _established(p2p, peer_id: str, local_peer_id: str, peer_capabilities: int = 0) -> Session:
     """An ESTABLISHED Session with the peer, on the given transport, as if its handshake had just ended."""
     sess = Session(peer_id=peer_id, role=SessionRole.RESPONDER, p2p=p2p, p2p_name=NodeConn.P2P_PUBLIC,
-                   local_peer_id=local_peer_id, local_node_id="local-node", local_profile_factory=lambda: {})
+                   local_peer_id=local_peer_id, local_node_id="local-node", local_profile_factory=lambda peer_id: {})
     sess._set_state(SessionState.ESTABLISHED, None)
     sess.peer_capabilities = peer_capabilities
     return sess

@@ -20,7 +20,7 @@ import pytest
 from unaiverse.clock import clock
 from unaiverse.networking.node.profile import NodeProfile
 from unaiverse.networking.p2p.messages import Msg
-from unaiverse.networking.session import SessionEventType
+from unaiverse.networking.session import SessionEventType, ProfileDecisionResult
 from unaiverse.networking.session.sess_msg import GRACEFUL_SHUTDOWN
 
 from conftest import apump
@@ -247,5 +247,21 @@ def test_messages_to_an_inspected_peer_carry_the_inspector_bit(stepped_clock, ro
 
         bits = [msg.piggyback[-1] for _, msg in inspector.p2p.sent]
         assert bits == ["1", "0"]
+
+    asyncio.run(_scenario())
+
+
+def test_a_replaced_decision_policy_keeps_the_control_session(stepped_clock, root_keys):
+    """set_decision_policy replaces the policy only: the control session is still recognised."""
+    async def _scenario():
+        node, conn, inspector = _inspected_node(root_keys, control=True)
+
+        async def accept_everyone(*args):
+            return ProfileDecisionResult(accepted=True)
+        node.set_decision_policy(accept_everyone)
+        await inspector.attach(node)
+
+        assert INSPECTOR_PEER in node.inspector_session_peers
+        assert node.hosted.added == []
 
     asyncio.run(_scenario())

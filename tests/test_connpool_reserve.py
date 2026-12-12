@@ -41,7 +41,7 @@ def _conn(world):
     conn = NodeConn(max_connections=16, is_world_node=False, public_key=None, token=None,
                     local_node_id="n")
     conn.attach_session_policy(p2p_u=_FakeP2P("pub"), p2p_w=world,
-                               local_profile_factory=lambda: {}, decision_hook=None)
+                               local_profile_factory=lambda peer_id: {}, decision_hook=None)
     return conn
 
 

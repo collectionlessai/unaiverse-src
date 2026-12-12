@@ -204,7 +204,7 @@ class Session:
         p2p_name: str,
         local_peer_id: str,
         local_node_id: str,
-        local_profile_factory: Callable[[], dict],
+        local_profile_factory: Callable[[str], dict],
         remote_node_id_hint: str | None = None,
         addresses: list[str] | None = None,
         is_world_join: bool = False,
@@ -229,8 +229,8 @@ class Session:
                 events).
             local_peer_id: our libp2p peer-id on `p2p_name`.
             local_node_id: our application-level node-id (the JWT-bound identity).
-            local_profile_factory: zero-arg callable returning the current NodeProfile
-                dict (must be plain JSON-serializable — sampled fresh at offer time).
+            local_profile_factory: callable taking the remote peer-id and returning the current
+                NodeProfile dict for that peer (must be plain JSON-serializable — sampled fresh at offer time).
             remote_node_id_hint: optional; the remote's application node-id when known.
             addresses: initiator only — peer multiaddrs from root server / cache.
             is_world_join: initiator only — if True on a public Session, expect a
@@ -1184,7 +1184,7 @@ class Session:
         sig_a = await self.p2p.sign_with_host_key(_sign_payload(self.nonce_b, self.session_id))
         if sig_a is None:
             return [self._fail("profile_offer_sign_failed")]
-        profile_bytes = json.dumps(self._local_profile_factory()).encode("utf-8")
+        profile_bytes = json.dumps(self._local_profile_factory(self.peer_id)).encode("utf-8")
         offer = SessMsg(SessMsg.KIND_PROFILE_OFFER, {
             "profile": profile_bytes,
             "sig_a": sig_a,
@@ -1326,7 +1326,7 @@ class Session:
         # our own token so the initiator can verify us against our peer-id in turn.
         dec_msg = SessMsg(SessMsg.KIND_PROFILE_DECISION, {
             "accepted": True,
-            "profile_b": json.dumps(self._local_profile_factory()).encode("utf-8"),
+            "profile_b": json.dumps(self._local_profile_factory(self.peer_id)).encode("utf-8"),
             "reason_code": OK,
             "session_id": self.session_id,
             "token": self.token_factory() if self.token_factory is not None else "",

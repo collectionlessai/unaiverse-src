@@ -65,7 +65,7 @@ class _Joiner:
         self.conn = NodeConn(max_connections=32, is_world_node=False, public_key=None,
                              token="joiner-token", local_node_id="joiner-node")
         self.conn.attach_session_policy(p2p_u=self.p2p_public, p2p_w=self.p2p_world,
-                                        local_profile_factory=lambda: {}, decision_hook=_accept)
+                                        local_profile_factory=lambda peer_id: {}, decision_hook=_accept)
 
     async def _connect(self, addresses):
         self.dials.append(addresses[0].rsplit("/p2p/", 1)[-1])

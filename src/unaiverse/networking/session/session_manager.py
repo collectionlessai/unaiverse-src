@@ -79,7 +79,7 @@ class SessionManager:
         p2p_name: str,
         local_peer_id: str,
         local_node_id: str,
-        local_profile_factory: Callable[[], dict],
+        local_profile_factory: Callable[[str], dict],
         decision_hook: DecisionHook | None = None,
         token_verifier: Callable | None = None,
         token_factory: Callable[[], str] | None = None,
@@ -96,7 +96,7 @@ class SessionManager:
                 "p2p_public"), used for SessionEvent tagging.
             local_peer_id: our libp2p peer-id on `p2p_name` (used for tie-breaker).
             local_node_id: our application node-id (passed into each Session).
-            local_profile_factory: () -> NodeProfile dict snapshot (JSON-serializable).
+            local_profile_factory: (remote peer-id) -> NodeProfile dict snapshot (JSON-serializable).
             decision_hook: responder side — async callback to accept/reject an inbound
                 PROFILE_OFFER and (for a world host) produce the WorldGrant spec.
                 None ⇒ Sessions accept by default (v1 agent happy-path).

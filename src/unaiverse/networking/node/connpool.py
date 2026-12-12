@@ -968,7 +968,7 @@ class NodeConn:
             return False
 
     def attach_session_policy(self, p2p_u: P2P, p2p_w: P2P,
-                              local_profile_factory: Callable[[], dict], decision_hook: Callable | None,
+                              local_profile_factory: Callable[[str], dict], decision_hook: Callable | None,
                               token_factory: Callable[[], str] | None = None,
                               address_lookup: Callable | None = None) -> None:
         """Take the two transport handles and build the two per-instance SessionManagers,

@@ -505,8 +505,8 @@ def build_agent_node_shell(node_peer_id: str, node_id: str = "shell-node",
 
     # Node holds no SM handle (S18): the managers live on the Coordinator. Build them
     # locally and register them on the fake conn, mirroring NodeConn.attach_session_policy.
-    # The decision hook is the same late-bound lambda the real attach_session_policy injects
-    # (re-reads node._decision_policy on each call), so a runtime set_decision_policy()
+    # The decision hook is the same node._decide_offer the real Node injects (it re-reads
+    # node._decision_policy on each call), so a runtime set_decision_policy()
     # propagates to these Sessions too.
     node._decision_policy = node._session_decision_hook
     sm_public = SessionManager(
@@ -514,16 +514,16 @@ def build_agent_node_shell(node_peer_id: str, node_id: str = "shell-node",
         p2p_name=NodeConn.P2P_PUBLIC,
         local_peer_id=node_peer_id,
         local_node_id=node_id,
-        local_profile_factory=lambda: node.profile.get_all_profile(),
-        decision_hook=lambda *a: node._decision_policy(*a),
+        local_profile_factory=lambda peer_id: node.profile.get_all_profile(),
+        decision_hook=node._decide_offer,
     )
     sm_world = SessionManager(
         p2p=conn.as_p2p(NodeConn.P2P_WORLD),
         p2p_name=NodeConn.P2P_WORLD,
         local_peer_id=node_peer_id + "-w",
         local_node_id=node_id,
-        local_profile_factory=lambda: node.profile.get_all_profile(),
-        decision_hook=lambda *a: node._decision_policy(*a),
+        local_profile_factory=lambda peer_id: node.profile.get_all_profile(),
+        decision_hook=node._decide_offer,
     )
     # Register the managers on the fake conn so its pump_sessions / on_peer_* / is_in_grace
     # facades delegate to them, mirroring NodeConn.attach_session_policy.
@@ -682,8 +682,8 @@ def build_node_shell_on_real_conn(node_peer_id: str, world: FakeWorld | None = N
     conn = NodeConn(max_connections=max_connections, is_world_node=world is not None,
                     public_key=public_key, token="shell-token", local_node_id=node_id)
     conn.attach_session_policy(p2p_u=p2p_public, p2p_w=p2p_world,
-                               local_profile_factory=lambda: node.profile.get_all_profile(),
-                               decision_hook=lambda *a: node._decision_policy(*a),
+                               local_profile_factory=lambda peer_id: node.profile.get_all_profile(),
+                               decision_hook=node._decide_offer,
                                token_factory=token_factory)
     node.conn = conn
     node.profile = NodeProfile.from_dict(full_profile_dict(
@@ -705,7 +705,7 @@ def wire_remote_peer(p2p: WireP2P, remote_peer_id: str, profile: dict, token: st
     Returns (sm, remote_inbox); pump the remote with apump(remote_inbox, sm)."""
     sm, remote_conn, remote_inbox = make_remote_peer(
         remote_peer_id, profile["static"]["node_id"], p2p.inbox, p2p_name=p2p_name,
-        profile_factory=lambda: profile, token_factory=lambda: token)
+        profile_factory=lambda peer_id: profile, token_factory=lambda: token)
     remote_conn.connect_returns = (p2p.peer_id, False)
     p2p.routes[remote_peer_id] = remote_inbox
     return sm, remote_inbox
@@ -727,7 +727,7 @@ def make_remote_peer(remote_peer_id: str, node_id: str, node_inbox: deque,
         p2p_name=p2p_name,
         local_peer_id=remote_peer_id,
         local_node_id=node_id,
-        local_profile_factory=profile_factory or (lambda: full_profile_dict(node_id)),
+        local_profile_factory=profile_factory or (lambda peer_id: full_profile_dict(node_id)),
         token_factory=token_factory,
     )
     return sm, remote_conn, remote_inbox
