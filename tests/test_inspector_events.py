@@ -167,3 +167,76 @@ def test_a_request_and_its_answer_leave_every_kind_of_entry(harness_clock):
     assert any(e["name"] == "process" for e in done)
     moves = [(e["state"], e["to"]) for e in inspector_events.entries if e["kind"] == "transition"]
     assert ("ready", "generated") in moves
+
+
+def _attempt(events, machine, action, outcome="failed"):
+    """One attempt of an action, as act_transitions() reports it."""
+    events.add_action("action_start", machine, action, state="ready", to="next", requester="system")
+    events.add_action("action_end", machine, action, outcome=outcome)
+
+
+def test_repeated_failures_make_one_entry_with_a_count_per_machine(harness_clock):
+    """An agent in a world ticks both machines: each keeps its own run, and a log line ends both runs."""
+    from types import SimpleNamespace
+    agent = SimpleNamespace()
+    lone_wolf = SimpleNamespace(agent=agent)
+    world = SimpleNamespace(agent=agent)
+    agent.behav_lone_wolf = lone_wolf
+    process = SimpleNamespace(id=1, name="process")
+    connect = SimpleNamespace(id=7, name="connect")
+    events = InspectorEvents()
+    events.start()
+
+    for _ in range(3):
+        _attempt(events, world, connect)
+        _attempt(events, lone_wolf, process)
+        harness_clock.next_cycle()
+    rows = [(e["kind"], e["machine"], e.get("count")) for e in events.entries]
+    assert rows == [("action_start", "world", None), ("action_end", "world", 3),
+                    ("action_start", "lone_wolf", None), ("action_end", "lone_wolf", 3)]
+    assert events.entries[1]["t"] == 1001.0 and events.entries[1]["t_last"] == 1003.0
+
+    # A log line stays in its place and ends the runs: the next failures start new rows
+    events.add("log", ch="USER", msg="hello")
+    _attempt(events, lone_wolf, process)
+    _attempt(events, lone_wolf, process)
+    assert [(e["kind"], e.get("count")) for e in list(events.entries)[4:]] == [
+        ("log", None), ("action_start", None), ("action_end", 2)]
+
+    # A done attempt is never merged
+    _attempt(events, lone_wolf, process, outcome="done")
+    assert [e["kind"] for e in list(events.entries)[-2:]] == ["action_start", "action_end"]
+    assert events.entries[-1]["outcome"] == "done"
+
+
+def test_a_counted_entry_already_sent_travels_again_with_its_id(harness_clock):
+    from types import SimpleNamespace
+    agent = SimpleNamespace()
+    machine = SimpleNamespace(agent=agent)
+    agent.behav_lone_wolf = machine
+    process = SimpleNamespace(id=1, name="process")
+    events = InspectorEvents()
+    events.start()
+
+    _attempt(events, machine, process)
+    first = events.take()
+    assert [e["kind"] for e in first] == ["action_start", "action_end"]
+
+    _attempt(events, machine, process)
+    _attempt(events, machine, process)
+    second = events.take()
+    assert [(e["id"], e["kind"], e["count"]) for e in second] == [(first[1]["id"], "action_end", 3)]
+    assert events.take() == []
+
+
+def test_an_idle_agent_makes_one_row_over_many_ticks(harness_clock):
+    async def _scenario():
+        node, agent, conn = _agent("A-pub", "node-A", "A-world", InProcSwitchboard())
+        inspector_events.start()
+        for _ in range(20):
+            await tick(node)
+        return list(inspector_events.entries)
+
+    entries = asyncio.run(_scenario())
+    assert [(e["kind"], e.get("outcome"), e.get("count")) for e in entries] == [
+        ("action_start", None, None), ("action_end", "failed", 20)]
