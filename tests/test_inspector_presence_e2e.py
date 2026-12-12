@@ -265,3 +265,34 @@ def test_a_replaced_decision_policy_keeps_the_control_session(stepped_clock, roo
         assert node.hosted.added == []
 
     asyncio.run(_scenario())
+
+
+def test_control_session_after_a_plain_link_takes_the_peer_out_of_the_agents(stepped_clock, root_keys):
+    """The inspector leaves a plain link and opens a control session at once: its HELLO
+    with a new session id arrives before the GOAWAY of the plain link. The new Session
+    supersedes the old one silently, so no CLOSED purges what the plain link enrolled,
+    and the old GOAWAY reaches the new Session late."""
+    async def _scenario():
+        node, conn, plain = _inspected_node(root_keys)
+        await plain.attach(node)
+        assert INSPECTOR_PEER in node.hosted.all_agents
+
+        # The GOAWAY of the plain link is written but the node reads it only at the end
+        await plain.leave()
+        old_goaway = list(plain.p2p.inbox)
+        plain.p2p.inbox.clear()
+        assert old_goaway
+
+        # The same node comes back with a new session id and asks for a control session
+        control = _Inspector(plain.p2p, root_keys[0], control=True)
+        await control.attach(node)
+        plain.p2p.inbox.extend(old_goaway)
+        await _cycle(node)
+        await _cycle(node)
+
+        assert INSPECTOR_PEER not in node.hosted.all_agents
+        assert INSPECTOR_PEER in node.inspector_session_peers
+        assert conn.get_pool_of(INSPECTOR_PEER) is not None
+        assert node.inspector_activated
+
+    asyncio.run(_scenario())

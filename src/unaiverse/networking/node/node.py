@@ -3972,6 +3972,11 @@ class Node:
 
             # The control session of the inspector: no add_agent and no lone-wolf latch
             if ev.peer_id in self.inspector_session_peers:
+
+                # A plain link of the same peer whose GOAWAY came after the new HELLO was
+                # superseded in silence by this Session and no CLOSED purged it. Here we remove
+                # what it enrolled (nothing happens when the peer was never enrolled)
+                await self._agent_op(lambda: self.hosted.remove_agent(ev.peer_id))
                 return
             if profile_b is not None and self.node_type is Node.AGENT:
                 async def _enrol() -> None:
@@ -4915,9 +4920,7 @@ class Node:
         if self.__inspector_cache['all_agents_count'] != len(self.hosted.all_agents):
             self.__inspector_cache['all_agents_count'] = len(self.hosted.all_agents)
 
-            # The inspector itself is left out: it watches the agents, it is not one of them
-            all_agents_profiles = {k: v.get_all_profile() for k, v in self.hosted.all_agents.items()
-                                   if k != self.inspector_peer_id}
+            all_agents_profiles = {k: v.get_all_profile() for k, v in self.hosted.all_agents.items()}
 
             # Inspector expects also to have access to the profile of the world,
             # so we patch this thing by adding it here. This is the REMOTE world-host's
