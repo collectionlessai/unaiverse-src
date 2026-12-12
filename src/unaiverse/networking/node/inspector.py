@@ -72,7 +72,6 @@ class Inspector:
             peer_id: The peer of the inspector.
         """
         self.activated = True
-        log.inspector_enabled(True)
         self.peer_id = peer_id
 
         # A new view knows nothing yet: the next status sends the machine and the profiles again, and the timeline
@@ -95,7 +94,6 @@ class Inspector:
         if self.peer_id is not None and self.node.conn.get_pool_of(self.peer_id) is not None:
             return
         self.activated = False
-        log.inspector_enabled(False)
         self.peer_id = None
         self.cache = Inspector.empty_cache()
         inspector_events.stop()
@@ -260,7 +258,6 @@ class Inspector:
         await self.send({'v': 2, 't': now, 'paused': self.told_to_pause, 'acks': acks,
                          'events': inspector_events.take(), 'events_dropped': inspector_events.dropped,
                          'resources': self.resources(now),
-                         'console': log.get_inspector_console(),
                          'behav': None,
                          'behav_status': behav_status,
                          'all_agents_profiles': None,

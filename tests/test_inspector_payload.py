@@ -73,6 +73,7 @@ def test_first_status_sends_the_lone_wolf_machine_with_ids_in_a_status_of_its_ow
         assert status["v"] == 2 and status["t"] == clock.get_time()
         assert status["paused"] is False and status["acks"] == []
         assert status["behav"] is None and status["all_agents_profiles"] is None
+        assert "console" not in status  # The log entries of the timeline replace the old 20-line window
         assert status["behav_status"] == {"machine": "lone_wolf", "state": "ready", "action": None, "to": None,
                                           "step": -1}
         print("\nown status:", json.dumps({**own, "behav": own["behav"][:80] + "..."}))

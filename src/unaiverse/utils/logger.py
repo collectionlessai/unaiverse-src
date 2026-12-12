@@ -15,7 +15,6 @@
 import re
 import sys
 import json
-import html
 import threading
 import contextvars
 from enum import Enum
@@ -232,13 +231,6 @@ class _Logger:
         if self._file_enabled and self._log_file is None:
             self._log_file = open(self._log_path, self._file_mode, encoding="utf-8", buffering=1)
 
-        # Inspector only
-        self.inspector_activated = False
-        self._output_messages = [""] * 20
-        self._output_messages_ids = [-1] * 20
-        self._output_messages_count = 0
-        self._output_messages_last_pos = -1
-
         # Avoid repetitions
         self.__last_printed_msg = None
         self.__last_printed_tick = None
@@ -290,9 +282,6 @@ class _Logger:
         """Suppress screen output for all channels. Some channels cannot be suppressed."""
         with self._lock:
             self._screen = ALWAYS_ON_CHANNELS
-
-    def inspector_enabled(self, true_or_false: bool) -> None:
-        self.inspector_activated = true_or_false
 
     def set_plain_msg_only(self, yes_or_no):
         self._force_plain_msg_only = yes_or_no
@@ -502,13 +491,6 @@ class _Logger:
             if ch in self._screen:
                 self._print_record(ch, ts, record)
 
-            if ch in ALWAYS_ON_CHANNELS and self.inspector_activated:
-                last_id = self._output_messages_ids[self._output_messages_last_pos]
-                self._output_messages_last_pos = (self._output_messages_last_pos + 1) % len(self._output_messages)
-                self._output_messages_count = min(self._output_messages_count + 1, len(self._output_messages))
-                self._output_messages_ids[self._output_messages_last_pos] = last_id + 1
-                self._output_messages[self._output_messages_last_pos] = html.escape(str(msg), quote=True)
-
     def _print_record(self, ch: Ch, ts: str, record: dict[str, Any]) -> None:
         color = "" if self._no_color else _COLORS[ch]
         reset = "" if self._no_color else _RESET
@@ -621,21 +603,6 @@ class _Logger:
 
     def __exit__(self, *_: Any) -> None:
         self.close()
-
-    def get_inspector_console(self):
-        f = self._output_messages_last_pos - self._output_messages_count + 1  # Included
-        t = self._output_messages_last_pos  # Included
-        ff = -1
-        tt = -1
-        if t >= 0 > f:  # If there is something, and we incurred in the circular organization (t: valid; f: negative)
-            ff = len(self._output_messages) + f  # Included
-            tt = len(self._output_messages) - 1  # Included
-            f = 0
-        elif t < 0:  # If there are no messages at all (t: -1; f: 0 - due to the way we initialized class attributes)
-            f = -1
-            t = -1
-        console = {'output_messages': self._output_messages[ff:tt+1] + self._output_messages[f:t+1]}
-        return console
 
 
 class Logger:
