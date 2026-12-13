@@ -346,6 +346,23 @@ func TestConnectionsAreRankedDirectThenCircuitThenLimitedCircuit(t *testing.T) {
 	}
 }
 
+// The path that the inspector shows follows the connections: relayed until a direct one appears.
+func TestAPeerIsRelayedUntilADirectConnectionAppears(t *testing.T) {
+	useSessionTestSettings(t, 8<<20)
+	alice, bob := newChatNode(t), newChatNode(t)
+	if isRelayed(alice, bob.host.ID()) {
+		t.Errorf("a peer without a connection is not relayed")
+	}
+	relayedLink(t, newChatRelay(t, false), alice.host, bob.host)
+	if !isRelayed(alice, bob.host.ID()) || !isRelayed(bob, alice.host.ID()) {
+		t.Errorf("both ends should see the relay")
+	}
+	directLink(t, alice.host, bob.host)
+	if isRelayed(alice, bob.host.ID()) || isRelayed(bob, alice.host.ID()) {
+		t.Errorf("both ends should see the direct connection")
+	}
+}
+
 // A stream opened when the direct connection is already there sits on it from the start.
 func TestChatStreamOpensOnTheBestConnection(t *testing.T) {
 	useSessionTestSettings(t, 8<<20)

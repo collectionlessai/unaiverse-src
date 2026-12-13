@@ -214,7 +214,8 @@ def test_control_session_runs_on_status_pause_play_and_leave(stepped_clock, root
 
         # The connections come from the real NodeConn, with no ping answered yet
         connections = sent[1].content["resources"]["connections"]
-        assert {"peer": INSPECTOR_PEER, "pool": conn.get_pool_of(INSPECTOR_PEER), "rtt_ms": None} in connections
+        assert {"peer": INSPECTOR_PEER, "pool": conn.get_pool_of(INSPECTOR_PEER), "rtt_ms": None,
+                "relayed": False} in connections
 
         inspector.say(Msg.INSPECT_CMD, {"cmd": "pause", "arg": None})
         await _cycle(node)

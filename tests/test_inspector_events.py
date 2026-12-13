@@ -94,6 +94,7 @@ def test_an_idle_lone_wolf_records_its_attempts_and_the_status_carries_them(harn
         conn.public_peer_id = "A-pub"
         conn.world_peer_id = "A-world"
         conn.get_rtt_ms = lambda peer_id: 12.5
+        conn.get_relayed_peers = lambda: {"inspector-peer"}
         conn.peer_id_to_pool_name["inspector-peer"] = conn.IN_PUBLIC
         node.inspector = Inspector(node)
         node.inspector.activate("inspector-peer")
@@ -119,7 +120,8 @@ def test_an_idle_lone_wolf_records_its_attempts_and_the_status_carries_them(harn
         resources = status["resources"]
         assert resources["t"] == status["t"]
         assert resources["processor"] == {"kind": "chat", "name": "function", "model": None}
-        assert resources["connections"] == [{"peer": "inspector-peer", "pool": conn.IN_PUBLIC, "rtt_ms": 12.5}]
+        assert resources["connections"] == [{"peer": "inspector-peer", "pool": conn.IN_PUBLIC, "rtt_ms": 12.5,
+                                             "relayed": True}]
         assert resources["rss_mb"] > 0 and resources["sys_mem_used_gb"] > 0
         print("\nstatus v2:", json.dumps(status))
 
@@ -292,11 +294,16 @@ def test_the_end_of_an_interaction_says_why_in_short(harness_clock):
     events = InspectorEvents()
     events.start()
     interaction = SimpleNamespace(is_system=lambda: False, uuid="u", action_name="process", requester="B",
-                                  destination_state=None)
+                                  destination_state=None, volatile=False)
     for reason in (CompletionReason.TIMEOUT, CompletionReason.REJECTED, CompletionReason.DISCONNECTED,
                    CompletionReason.OK):
         events.add_interaction_end(interaction, reason)
     assert [e["reason"] for e in events.entries] == ["timeout", "refused", "peer_gone", "ok"]
+
+    # A message that only carries data asks nothing: the manager closes it as a timeout and nothing failed
+    interaction.action_name = None
+    events.add_interaction_end(interaction, CompletionReason.TIMEOUT)
+    assert len(events.entries) == 4
 
 
 def test_a_processor_that_raises_gives_its_message_as_the_reason(harness_clock):

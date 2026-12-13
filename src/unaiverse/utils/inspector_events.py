@@ -261,6 +261,11 @@ class InspectorEvents:
         # The system interaction ends with every action the agent does by itself, and action_end already says it
         if not self.recording or interaction.is_system():
             return
+
+        # Nobody waits for the end of a message without an action or of a volatile one: the manager closes it at once
+        # as a timeout, although it arrived
+        if reason.value == "retry_timeout" and (interaction.action_name is None or interaction.volatile):
+            return
         self.add("interaction_end", uuid=interaction.uuid, action=interaction.action_name,
                  requester=interaction.requester,
                  reason=InspectorEvents.INTERACTION_REASONS.get(reason.value, reason.value),

@@ -1063,7 +1063,7 @@ func DisconnectFrom(
 // Returns:
 //   - *C.char: A JSON string containing a list of connected peers' information.
 //     Structure: `{"state":"Success", "message": [ExtendedPeerInfo, ...]}` or `{"state":"Error", "message":"..."}`.
-//     Each `ExtendedPeerInfo` object has `addr_info` (ID, Addrs), `connected_at`, `direction`, and `misc`.
+//     Each `ExtendedPeerInfo` object has `id`, `addrs`, `connected_at`, `direction`, `misc` and `relayed`.
 //   - IMPORTANT: The caller MUST free the returned C string using `FreeString`.
 //
 //export GetConnectedPeers
@@ -1081,15 +1081,17 @@ func GetConnectedPeers(
 		return C.CString(jsonSuccessResponse([]ExtendedPeerInfo{}))
 	}
 
-	// Use a Write Lock for the entire critical section to avoid mixing RLock and Lock.
-	ni.peersMutex.RLock()
-	defer ni.peersMutex.RUnlock() // Ensure lock is released.
-
 	// Create a slice to hold the results directly from the map.
+	ni.peersMutex.RLock()
 	peersList := make([]ExtendedPeerInfo, 0, len(ni.friendlyPeers))
-
 	for _, peerInfo := range ni.friendlyPeers {
 		peersList = append(peersList, peerInfo)
+	}
+	ni.peersMutex.RUnlock()
+
+	// The path of a peer changes while it is connected, so it is read now and outside the lock.
+	for i := range peersList {
+		peersList[i].Relayed = isRelayed(ni, peersList[i].ID)
 	}
 
 	// logger.Debugf("[GO] ℹ️ Instance %d: Reporting %d currently tracked and active peers.\n", ni.instanceIndex, len(peersList))

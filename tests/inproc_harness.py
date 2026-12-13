@@ -147,6 +147,7 @@ class InProcNodeConn:
     def __init__(self, node_id: str, public_peer_id: str, world_peer_id: str,
                  switchboard: InProcSwitchboard):
         self.node_id = node_id
+        self.get_relayed_peers = set  # Nothing passes through a relay here
         self.local_peer_id_by_net = {self.P2P_PUBLIC: public_peer_id,
                                      self.P2P_WORLD: world_peer_id}
         self.switchboard = switchboard

@@ -295,12 +295,14 @@ class Inspector:
             The dict {t, cpu_percent, rss_mb, sys_mem_used_gb, processor, connections} (CPU and memory None in the
             browser), where processor is
             {kind, name, model} (see processor()) and connections lists every peer in a pool with the round trip of its
-            last ping (None before the first answer).
+            last ping (None before the first answer) and whether its messages pass through a relay.
         """
         conn = self.node.conn
         connections = []
+        relayed = conn.get_relayed_peers()
         for peer_id, pool in list(conn.peer_id_to_pool_name.items()):
-            connections.append({'peer': peer_id, 'pool': pool, 'rtt_ms': conn.get_rtt_ms(peer_id)})
+            connections.append({'peer': peer_id, 'pool': pool, 'rtt_ms': conn.get_rtt_ms(peer_id),
+                                'relayed': peer_id in relayed})
 
         # Without a process (the browser) psutil has no virtual_memory either: CPU and memory stay None
         cpu_percent, rss_mb, sys_mem_used_gb = None, None, None

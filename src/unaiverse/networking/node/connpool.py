@@ -1790,6 +1790,19 @@ class NodeConn:
         session = sm.get_session(peer_id) if sm is not None else None
         return session.rtt_ms if session is not None else None
 
+    def get_relayed_peers(self) -> set[str]:
+        """Gets the connected peers whose messages pass through a relay or a TURN server now.
+
+        Returns:
+            The peer IDs, of both instances.
+        """
+        relayed = set()
+        for sm in (self._sm_public, self._sm_world):
+            for info in sm.connected_peers_info() or []:
+                if info.get('relayed'):
+                    relayed.add(info['id'])
+        return relayed
+
     def get_all_connected_peer_infos(self, pool_names: list[str] | set[str]) -> list[dict]:
         """Retrieves a list of all peer info dictionaries for the specified pools.
 
