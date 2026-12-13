@@ -34,7 +34,8 @@ class InspectorEvents:
     id, so the inspector updates its row.
 
     One object serves the whole process (inspector_events below), like the logger, because the hooks sit in classes
-    that do not know the node: the machine, the interaction manager and the agent.
+    that do not know the node: the machine, the interaction manager and the agent. For this reason the inspection
+    supports one node per process: with more nodes the timeline mixes their entries.
     """
     MAX_KEPT = 1000
     MAX_PER_STATUS = 100
