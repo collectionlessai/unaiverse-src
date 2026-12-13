@@ -12,6 +12,7 @@
                  Code Repositories:  https://github.com/collectionlessai/
                  Main Developers:    Stefano Melacci (Project Leader), Christian Di Maio, Tommaso Guidi
 """
+import threading
 from typing import Any
 from collections import deque
 from unaiverse.clock import clock
@@ -46,6 +47,12 @@ class InspectorEvents:
 
     def __init__(self) -> None:
         """Creates an empty timeline that does not record."""
+
+        # The logger calls on_log_record from any thread (a ModuleWrapper logs from its worker), while the hooks and
+        # take() run on the event loop: without this lock a log line could land in the middle of take() or of the
+        # bookkeeping of a run of failures. It is reentrant because add_action() and add_message() call add(). It is
+        # never held while calling the logger, which holds its own lock when it calls on_log_record
+        self.lock = threading.RLock()
         self.recording = False
         self.entries = deque(maxlen=InspectorEvents.MAX_KEPT)
         self.next_id = 0
@@ -63,20 +70,22 @@ class InspectorEvents:
 
     def start(self) -> None:
         """Starts recording from an empty timeline (at each INSPECT_ON), with the log lines among the entries."""
-        self.entries.clear()
-        self.next_id = 0  # The first entry of a session is 0, so the inspector also sees a first status that was lost
-        self.dropped = 0
-        self.failure_reason = None
-        self.forget_runs()
-        self.recording = True
+        with self.lock:
+            self.entries.clear()
+            self.next_id = 0  # The first entry of a session is 0, so the inspector also sees a lost first status
+            self.dropped = 0
+            self.failure_reason = None
+            self.forget_runs()
+            self.recording = True
         log.add_record_sink(self.on_log_record)
 
     def stop(self) -> None:
         """Stops recording and forgets the entries (the inspector left)."""
         log.remove_record_sink(self.on_log_record)
-        self.recording = False
-        self.entries.clear()
-        self.forget_runs()
+        with self.lock:
+            self.recording = False
+            self.entries.clear()
+            self.forget_runs()
 
     def add(self, kind: str, **fields: Any) -> None:
         """Adds an entry with its id, its time and its kind, if an inspector is open.
@@ -85,13 +94,14 @@ class InspectorEvents:
             kind: The kind of the entry (log, msg_in, msg_out, action_start, action_end, transition, interaction_end).
             **fields: What the entry says, which depends on the kind.
         """
-        if not self.recording:
-            return
+        with self.lock:
+            if not self.recording:
+                return
 
-        # Something else happened: the runs of failures end here, and the held starts go before this entry
-        self.add_held_starts()
-        self.forget_runs()
-        self.append(kind, fields)
+            # Something else happened: the runs of failures end here, and the held starts go before this entry
+            self.add_held_starts()
+            self.forget_runs()
+            self.append(kind, fields)
 
     def append(self, kind: str, fields: dict) -> dict:
         """Puts a new entry at the end of the timeline.
@@ -160,12 +170,13 @@ class InspectorEvents:
         if machine is getattr(machine.agent, "behav_lone_wolf", None):
             machine_name = "lone_wolf"
         fields = {'machine': machine_name, 'action': action.id, 'name': action.name, **fields}
-        if kind == "action_start":
-            self.add_action_start(machine_name, fields)
-        elif kind == "action_end":
-            self.add_action_end(machine_name, fields)
-        else:
-            self.add(kind, **fields)
+        with self.lock:
+            if kind == "action_start":
+                self.add_action_start(machine_name, fields)
+            elif kind == "action_end":
+                self.add_action_end(machine_name, fields)
+            else:
+                self.add(kind, **fields)
 
     def note_failure(self, reason: str) -> None:
         """Keeps why the running action is failing, which the next action_end that fails carries as its reason.
@@ -173,8 +184,9 @@ class InspectorEvents:
         Args:
             reason: "timeout", or the text of the exception that the action or its processor raised.
         """
-        if self.recording:
-            self.failure_reason = reason[:InspectorEvents.MAX_REASON_CHARS]
+        with self.lock:
+            if self.recording:
+                self.failure_reason = reason[:InspectorEvents.MAX_REASON_CHARS]
 
     def add_action_start(self, machine_name: str, fields: dict) -> None:
         """Adds the start of an action, or holds it when it starts again just as the attempt that failed last.
@@ -262,16 +274,18 @@ class InspectorEvents:
             The entries, from the oldest.
         """
 
-        # An action that runs over several ticks is not a repetition: the inspector sees its start now
-        self.add_held_starts()
-        taken = []
-        while len(self.entries) > 0 and len(taken) < InspectorEvents.MAX_PER_STATUS:
-            entry = self.entries.popleft()
-            for machine_name, failure in self.failures.items():
-                if failure is entry:
-                    self.taken_failures.add(machine_name)
-            taken.append(entry)
-        return taken
+        with self.lock:
+
+            # An action that runs over several ticks is not a repetition: the inspector sees its start now
+            self.add_held_starts()
+            taken = []
+            while len(self.entries) > 0 and len(taken) < InspectorEvents.MAX_PER_STATUS:
+                entry = self.entries.popleft()
+                for machine_name, failure in self.failures.items():
+                    if failure is entry:
+                        self.taken_failures.add(machine_name)
+                taken.append(entry)
+            return taken
 
 
 # The one timeline of the process, which the hooks import

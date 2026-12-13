@@ -304,3 +304,27 @@ def test_a_processor_that_raises_gives_its_message_as_the_reason(harness_clock):
     asyncio.run(_scenario())
     reasons = [e.get("reason") for e in inspector_events.entries if e["kind"] == "action_end"]
     assert "HTTP 429" in reasons
+
+
+def test_log_lines_from_another_thread_keep_ids_unique_while_statuses_take_them(harness_clock):
+    """A ModuleWrapper logs from its worker thread while the event loop takes the entries for a status."""
+    import threading
+    events = InspectorEvents()
+    events.start()
+
+    def worker():
+        for i in range(2000):
+            events.on_log_record("USER", {"msg": str(i)})
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    taken = []
+    while thread.is_alive():
+        taken.extend(events.take())
+    thread.join()
+    taken.extend(events.take())
+    events.stop()
+
+    ids = [e["id"] for e in taken]
+    assert len(ids) > 0 and len(ids) == len(set(ids))
+    assert len(ids) + events.dropped <= 2000
