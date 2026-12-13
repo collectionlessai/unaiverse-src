@@ -210,6 +210,29 @@ def test_repeated_failures_make_one_entry_with_a_count_per_machine(harness_clock
     assert events.entries[-1]["outcome"] == "done"
 
 
+def test_an_idle_machine_that_tries_two_actions_in_turn_keeps_one_run_for_each(harness_clock):
+    """Without a run per action, an idle world fills the timeline in half a minute and the messages fall off."""
+    from types import SimpleNamespace
+    machine = SimpleNamespace(agent=SimpleNamespace())
+    disconnected = SimpleNamespace(id=2, name="disconnected")
+    generate = SimpleNamespace(id=3, name="generate")
+    events = InspectorEvents()
+    events.start()
+
+    for _ in range(5):
+        _attempt(events, machine, disconnected)
+        _attempt(events, machine, generate)
+    assert [(e["kind"], e["name"], e.get("count")) for e in events.entries] == [
+        ("action_start", "disconnected", None), ("action_end", "disconnected", 5),
+        ("action_start", "generate", None), ("action_end", "generate", 5)]
+
+    # An action that succeeds ends the runs of both
+    _attempt(events, machine, generate, outcome="done")
+    _attempt(events, machine, disconnected)
+    assert events.entries[-1].get("count") is None
+    assert len(events.entries) == 8
+
+
 def test_a_counted_entry_already_sent_travels_again_with_its_id(harness_clock):
     from types import SimpleNamespace
     agent = SimpleNamespace()

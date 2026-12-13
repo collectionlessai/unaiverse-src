@@ -28,10 +28,10 @@ class InspectorEvents:
     entries. A status that is lost on the way shows in the inspector as a gap in the ids.
 
     An action that fails again and again in the same way (an idle agent tries "process" at every tick) gives one
-    action_end entry with "count" and "t_last" instead of a pair of entries per attempt. The run is kept per machine,
-    since an agent in a world ticks both machines, and any other entry (a log line, a message, a transition) ends every
-    run so that it stays visible in its place. A counted entry that a status already took travels again with the same
-    id, so the inspector updates its row.
+    action_end entry with "count" and "t_last" instead of a pair of entries per attempt. Each action of each
+    machine has its own run, since an idle machine tries its actions in turn and an agent in a world ticks two machines.
+    Any other entry (a log line, a message, a transition) ends every run so that it stays visible in its place. A
+    counted entry that a status already took travels again with the same id and the inspector updates its row.
 
     One object serves the whole process (inspector_events below), like the logger, because the hooks sit in classes
     that do not know the node: the machine, the interaction manager and the agent. For this reason the inspection
@@ -64,10 +64,13 @@ class InspectorEvents:
     def forget_runs(self) -> None:
         """Forgets the runs of failures, which the next entry that is not about an action would end anyway."""
         self.starts = {}  # Machine name -> the fields of its last action_start
-        self.failures = {}  # Machine name -> its last entry when it is a failed action_end, which may get a count
-        self.failure_starts = {}  # Machine name -> the fields of the action_start of that failure
+
+        # An idle machine tries its actions in turn, so each action has a run of its own. The keys are pairs
+        # (machine name, action id)
+        self.failures = {}  # The failed action_end of each action, which may get a count
+        self.failure_starts = {}  # The fields of the action_start of that failure
         self.held_starts = {}  # Machine name -> an action_start held until its end says whether it failed again
-        self.taken_failures = set()  # The machines whose failure entry a status already took
+        self.taken_failures = set()  # The actions whose failure entry a status already took
 
     def start(self) -> None:
         """Starts recording from an empty timeline (at each INSPECT_ON), with the log lines among the entries."""
@@ -199,7 +202,8 @@ class InspectorEvents:
 
         # A new attempt: a cause noted for the previous one does not belong to it
         self.failure_reason = None
-        if machine_name in self.failures and self.failure_starts[machine_name] == fields:
+        key = (machine_name, fields['action'])
+        if key in self.failures and self.failure_starts[key] == fields:
             self.held_starts[machine_name] = fields
             return
         self.append("action_start", fields)
@@ -218,29 +222,33 @@ class InspectorEvents:
         if fields['outcome'] == "failed" and self.failure_reason is not None:
             fields['reason'] = self.failure_reason
         self.failure_reason = None
+        key = (machine_name, fields['action'])
         held = self.held_starts.pop(machine_name, None)
         if held is not None and fields['outcome'] == "failed":
-            entry = self.failures[machine_name]
+            entry = self.failures[key]
             entry['count'] = entry.get('count', 1) + 1
             entry['t_last'] = clock.get_time()
 
             # The inspector already has this entry: it gets it again with the same id and the new count
-            if machine_name in self.taken_failures:
-                self.taken_failures.discard(machine_name)
+            if key in self.taken_failures:
+                self.taken_failures.discard(key)
                 self.push(entry)
             return
 
-        # Not a repetition: the held start goes in after all, then this end, which may begin a new run
+        # Not a repetition: the held start goes in after all, then this end, which may begin a new run. An action that
+        # succeeded ends the runs of its whole machine
         if held is not None:
             self.append("action_start", held)
             self.starts[machine_name] = held
         entry = self.append("action_end", fields)
-        self.taken_failures.discard(machine_name)
         if fields['outcome'] == "failed":
-            self.failures[machine_name] = entry
-            self.failure_starts[machine_name] = self.starts.get(machine_name)
+            self.taken_failures.discard(key)
+            self.failures[key] = entry
+            self.failure_starts[key] = self.starts.get(machine_name)
         else:
-            self.failures.pop(machine_name, None)
+            for other in [k for k in self.failures if k[0] == machine_name]:
+                del self.failures[other]
+                self.taken_failures.discard(other)
 
     def add_interaction_end(self, interaction: Any, reason: Any) -> None:
         """Adds the end of an interaction that a peer asked or that this agent asked to a peer.
@@ -282,9 +290,9 @@ class InspectorEvents:
             taken = []
             while len(self.entries) > 0 and len(taken) < InspectorEvents.MAX_PER_STATUS:
                 entry = self.entries.popleft()
-                for machine_name, failure in self.failures.items():
+                for key, failure in self.failures.items():
                     if failure is entry:
-                        self.taken_failures.add(machine_name)
+                        self.taken_failures.add(key)
                 taken.append(entry)
             return taken
 
