@@ -2962,10 +2962,7 @@ class Node:
                 log.misc("Received an inspector-activation message...")
 
                 if sender_is_inspector:
-                    self.inspector_activated = True
-                    log.inspector_enabled(True)
-                    self.inspector_peer_id = msg.sender
-                    log.misc("Inspector activated")
+                    self._activate_inspector(msg.sender)
                 else:
                     log.error("Inspector-activation message was not sent by the expected inspector node ID")
                     await self.__purge(msg.sender, reason=LOCAL_ERROR)
@@ -3826,7 +3823,13 @@ class Node:
                 # What is recorded stays, so the renewal tries again at its time
                 log.error("Failed to reserve the relay slot again after the world Session resumed. "
                           "Node may be unreachable through the world.")
-        if ev.peer_id in self.hosted.all_agents or ev.peer_id in self.inspector_session_peers:
+        if ev.peer_id in self.inspector_session_peers:
+
+            # The drop deactivated the inspector. When only this side saw it, the inspector never left ESTABLISHED and
+            # sends no new INSPECT_ON: without this its panel would keep the last status forever
+            self._activate_inspector(ev.peer_id)
+            return
+        if ev.peer_id in self.hosted.all_agents:
             return
         is_world = NodeConn.P2P_WORLD == ev.p2p_name or "world" in ev.p2p_name
 
@@ -4751,6 +4754,17 @@ class Node:
         # Clearing memory
         if old_memory_finder is not None:
             old_memory_finder.cleanup()
+
+    def _activate_inspector(self, peer_id: str) -> None:
+        """Starts feeding the inspector.
+
+        Args:
+            peer_id: The peer of the inspector.
+        """
+        self.inspector_activated = True
+        log.inspector_enabled(True)
+        self.inspector_peer_id = peer_id
+        log.misc("Inspector activated")
 
     def _drop_inspector_if_gone(self) -> None:
         """Deactivates the inspector once its peer is in no pool anymore.

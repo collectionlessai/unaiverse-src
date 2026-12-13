@@ -132,6 +132,28 @@ def test_inspector_whose_transport_drops_is_deactivated(stepped_clock, root_keys
     asyncio.run(_scenario())
 
 
+def test_control_session_is_active_again_after_a_drop_that_only_the_node_saw(stepped_clock, root_keys):
+    """The node resumes the Session on its own probe. The inspector never left ESTABLISHED and says nothing new."""
+    async def _scenario():
+        node, conn, inspector = _inspected_node(root_keys, control=True)
+        await inspector.attach(node)
+
+        inspector.p2p.unlink(INSPECTOR_PEER)
+        await _cycle(node)
+        assert not node.inspector_activated
+
+        inspector.p2p.link(INSPECTOR_PEER)
+        for _ in range(5):
+            await _cycle(node)
+            await asyncio.sleep(0)                 # the probe of the node leaves in a task of its own
+            await apump(inspector.inbox, inspector.sm)
+
+        assert node.inspector_activated
+        assert node.inspector_peer_id == INSPECTOR_PEER
+
+    asyncio.run(_scenario())
+
+
 def test_paused_node_resumes_when_the_inspector_leaves(stepped_clock, root_keys):
     """A node paused by its inspector serves only the network. If the inspector leaves
     without saying "play", the node must notice from there and resume by itself."""
