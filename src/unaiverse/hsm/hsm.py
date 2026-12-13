@@ -535,6 +535,28 @@ class HybridStateMachine:
         """
         return self.__last_completed_action.name if self.__last_completed_action is not None else None
 
+    def get_status(self) -> dict:
+        """Tells where the machine is: the state, and the action that runs with the state it goes to.
+
+        Two edges may run an action with the same name, so the action is given by its id too. The id is the position of
+        the action in this machine: it changes when the machine is edited, and it is not for comparing two machines.
+
+        Returns:
+            The dict {state, action, name, to, step}: action is the id of an edge of to_dict(with_ids=True) and name is
+            the name of that action. When no action runs, action, name and to are None and step is -1.
+        """
+
+        # While an action runs the machine sits in the limbo state, which is the state the action leaves from
+        state = self.get_state_name(consider_limbo=True)
+        action = self.get_action()
+        to = None
+        if action is not None and state is not None:
+            for to_state, actions in self.transitions[state].items():
+                if any(a is action for a in actions):
+                    to = to_state
+        return {'state': state, 'action': action.id if action is not None else None, 'name': self.get_action_name(),
+                'to': to, 'step': self.get_action_step_idx()}
+
     def reset_state(self) -> None:
         """Resets the state machine to its initial state. This clears the current action, the previous state, and
         the limbo state. It also resets the step counters for all actions within the machine.

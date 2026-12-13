@@ -77,8 +77,8 @@ def test_first_status_sends_the_lone_wolf_machine_with_ids_in_a_status_of_its_ow
         assert status["paused"] is False and status["acks"] == []
         assert status["behav"] is None and status["all_agents_profiles"] is None
         assert "console" not in status  # The log entries of the timeline replace the old 20-line window
-        assert status["behav_status"] == [{"machine": "lone_wolf", "state": "ready", "action": None, "to": None,
-                                           "step": -1}]
+        assert status["behav_status"] == [{"machine": "lone_wolf", "state": "ready", "action": None, "name": None,
+                                           "to": None, "step": -1}]
         print("\nown status:", json.dumps({**own, "behav": own["behav"][:80] + "..."}))
         print("status:", json.dumps(status))
 
@@ -121,9 +121,13 @@ def test_the_status_names_the_edge_of_the_action_that_runs(harness_clock):
         machine._HybridStateMachine__action = action
         machine._HybridStateMachine__cur_feasible_actions_status = {"selected_interaction": action.system_interaction}
 
-        status = Inspector.machine_status("lone_wolf", machine)
-        assert status == {"machine": "lone_wolf", "state": "ready", "action": action.id, "to": "self_generated",
+        status = machine.get_status()
+        assert status == {"state": "ready", "action": action.id, "name": "process", "to": "self_generated",
                           "step": action.system_interaction.get_step_idx()}
+
+        # The other "process" that leaves "ready" has the same name and another id
+        assert machine.transitions["ready"]["generated"][0].name == "process"
+        assert machine.transitions["ready"]["generated"][0].id != status["action"]
 
     asyncio.run(_scenario())
 

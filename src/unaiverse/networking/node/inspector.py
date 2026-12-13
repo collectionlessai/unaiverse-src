@@ -177,30 +177,6 @@ class Inspector:
             machines["world"] = hosted.behav
         return machines
 
-    @staticmethod
-    def machine_status(name: str, machine: "HybridStateMachine") -> dict:
-        """Tells where the machine is: the state, and the action that runs with the state it goes to.
-
-        Args:
-            name: The name of the machine ("world" or "lone_wolf").
-            machine: The machine.
-
-        Returns:
-            The dict {machine, state, action, to, step}: action is the id of an edge of to_dict(with_ids=True), or
-            None when no action runs.
-        """
-
-        # While an action runs the machine sits in the limbo state, which is the state the action leaves from
-        state = machine.get_state_name(consider_limbo=True)
-        action = machine.get_action()
-        to = None
-        if action is not None and state is not None:
-            for to_state, actions in machine.transitions[state].items():
-                if any(a is action for a in actions):
-                    to = to_state
-        return {'machine': name, 'state': state, 'action': action.id if action is not None else None, 'to': to,
-                'step': machine.get_action_step_idx()}
-
     def changed_profiles(self) -> dict | None:
         """Gives the profiles of the known agents if the set of agents changed since the last status.
 
@@ -263,7 +239,7 @@ class Inspector:
                                                                   'machine': self.machine_of_stream(net_hash)}
 
         # One entry per machine, since an agent in a world works there and in the public network at the same time
-        behav_status = [Inspector.machine_status(name, machine) for name, machine in machines.items()]
+        behav_status = [{'machine': name, **machine.get_status()} for name, machine in machines.items()]
 
         # The normal status (behav and all_agents_profiles stay null for the inspectors that read them here)
         acks = self.acks
