@@ -58,8 +58,12 @@ class Inspector:
         # The answers to the commands received since the last status, which carries them
         self.acks = []
 
-        # This process, whose CPU is measured between two statuses (psutil compares with the previous call)
-        self.process = psutil.Process()
+        # This process, whose CPU is measured between two statuses (psutil compares with the previous call). In the
+        # browser psutil is an empty module (Pyodide.js of the SDK) and there is no process to measure: None then
+        try:
+            self.process = psutil.Process()
+        except AttributeError:
+            self.process = None
 
     @staticmethod
     def empty_cache() -> dict:
@@ -272,20 +276,26 @@ class Inspector:
             now: The time of the status.
 
         Returns:
-            The dict {t, cpu_percent, rss_mb, sys_mem_used_gb, processor, connections}, where processor is
+            The dict {t, cpu_percent, rss_mb, sys_mem_used_gb, processor, connections} (CPU and memory None in the
+            browser), where processor is
             {kind, name, model} (see processor()) and connections lists every peer in a pool with the round trip of its
             last ping (None before the first answer).
         """
-        hosted = self.node.hosted
         conn = self.node.conn
         connections = []
         for peer_id, pool in list(conn.peer_id_to_pool_name.items()):
             connections.append({'peer': peer_id, 'pool': pool, 'rtt_ms': conn.get_rtt_ms(peer_id)})
 
+        # Without a process (the browser) psutil has no virtual_memory either: CPU and memory stay None
+        cpu_percent, rss_mb, sys_mem_used_gb = None, None, None
+        if self.process is not None:
+            cpu_percent = self.process.cpu_percent(interval=None)
+            rss_mb = round(self.process.memory_info().rss / 2 ** 20, 1)
+            sys_mem_used_gb = round(psutil.virtual_memory().used / 2 ** 30, 2)
         return {'t': now,
-                'cpu_percent': self.process.cpu_percent(interval=None),
-                'rss_mb': round(self.process.memory_info().rss / 2 ** 20, 1),
-                'sys_mem_used_gb': round(psutil.virtual_memory().used / 2 ** 30, 2),
+                'cpu_percent': cpu_percent,
+                'rss_mb': rss_mb,
+                'sys_mem_used_gb': sys_mem_used_gb,
                 'processor': self.processor(),
                 'connections': connections}
 

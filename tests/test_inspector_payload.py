@@ -196,3 +196,20 @@ def test_the_kind_of_the_processor_comes_from_the_views_of_its_streams():
 
     # A file that declares nothing can be anything: a text out of it stays a chat
     assert Inspector.processor_kind([file], [text]) == "chat"
+
+
+def test_in_the_browser_psutil_is_empty_and_the_status_has_no_cpu_nor_memory(harness_clock, monkeypatch):
+    """Pyodide.js of the SDK puts an empty module in place of psutil: the inspector must work without it."""
+    import types
+    from unaiverse.networking.node import inspector as inspector_module
+    monkeypatch.setattr(inspector_module, "psutil", types.ModuleType("psutil"))
+
+    async def _scenario():
+        node, agent, sent = _inspected_agent()
+        assert node.inspector.process is None
+        await node.inspector.send_status()
+        resources = sent[-1]["resources"]
+        assert resources["cpu_percent"] is None and resources["rss_mb"] is None
+        assert resources["sys_mem_used_gb"] is None
+
+    asyncio.run(_scenario())
