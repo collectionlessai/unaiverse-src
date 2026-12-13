@@ -38,12 +38,19 @@ class InspectorEvents:
     MAX_KEPT = 1000
     MAX_PER_STATUS = 100
 
+    # The longest cause of a failure, so that the text of an exception does not fill a status
+    MAX_REASON_CHARS = 200
+
+    # The short reason of interaction_end for the completion reasons that are a failure (the others keep their value)
+    INTERACTION_REASONS = {"retry_timeout": "timeout", "rejected": "refused", "disconnected": "peer_gone"}
+
     def __init__(self) -> None:
         """Creates an empty timeline that does not record."""
         self.recording = False
         self.entries = deque(maxlen=InspectorEvents.MAX_KEPT)
         self.next_id = 0
         self.dropped = 0
+        self.failure_reason = None
         self.forget_runs()
 
     def forget_runs(self) -> None:
@@ -59,6 +66,7 @@ class InspectorEvents:
         self.entries.clear()
         self.next_id = 0  # The first entry of a session is 0, so the inspector also sees a first status that was lost
         self.dropped = 0
+        self.failure_reason = None
         self.forget_runs()
         self.recording = True
         log.add_record_sink(self.on_log_record)
@@ -159,6 +167,15 @@ class InspectorEvents:
         else:
             self.add(kind, **fields)
 
+    def note_failure(self, reason: str) -> None:
+        """Keeps why the running action is failing, which the next action_end that fails carries as its reason.
+
+        Args:
+            reason: "timeout", or the text of the exception that the action or its processor raised.
+        """
+        if self.recording:
+            self.failure_reason = reason[:InspectorEvents.MAX_REASON_CHARS]
+
     def add_action_start(self, machine_name: str, fields: dict) -> None:
         """Adds the start of an action, or holds it when it starts again just as the attempt that failed last.
 
@@ -166,6 +183,9 @@ class InspectorEvents:
             machine_name: The name of the machine.
             fields: The fields of the entry.
         """
+
+        # A new attempt: a cause noted for the previous one does not belong to it
+        self.failure_reason = None
         if machine_name in self.failures and self.failure_starts[machine_name] == fields:
             self.held_starts[machine_name] = fields
             return
@@ -179,6 +199,12 @@ class InspectorEvents:
             machine_name: The name of the machine.
             fields: The fields of the entry.
         """
+
+        # A failure carries its cause when the action or its processor told it (an action that only returns False
+        # gives none)
+        if fields['outcome'] == "failed" and self.failure_reason is not None:
+            fields['reason'] = self.failure_reason
+        self.failure_reason = None
         held = self.held_starts.pop(machine_name, None)
         if held is not None and fields['outcome'] == "failed":
             entry = self.failures[machine_name]
@@ -215,7 +241,9 @@ class InspectorEvents:
         if not self.recording or interaction.is_system():
             return
         self.add("interaction_end", uuid=interaction.uuid, action=interaction.action_name,
-                 requester=interaction.requester, reason=reason.value, state=interaction.destination_state)
+                 requester=interaction.requester,
+                 reason=InspectorEvents.INTERACTION_REASONS.get(reason.value, reason.value),
+                 state=interaction.destination_state)
 
     def on_log_record(self, channel: str, record: dict) -> None:
         """Adds a log line of the channels that the console of the inspector shows (the sink of the logger).

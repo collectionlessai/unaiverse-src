@@ -176,3 +176,23 @@ def test_a_new_inspect_on_sends_the_machine_again(harness_clock):
         assert sent[2]["behav"] is not None
 
     asyncio.run(_scenario())
+
+
+def test_the_kind_of_the_processor_comes_from_the_views_of_its_streams():
+    """The kind says what the agent does ("risponde a", "classifica"): a declared view wins over the data type."""
+    from unaiverse.streams.dataprops import StreamType
+    text, img, file = StreamType(data_type="text"), StreamType(data_type="img"), StreamType(data_type="file")
+    audio = StreamType(data_type="file", view="audio")
+    classes = StreamType(data_type="tensor", tensor_shape=(1, 2), tensor_dtype="torch.float32",
+                         tensor_labels=["no", "yes"])
+    assert Inspector.processor_kind([text], [text]) == "chat"
+    assert Inspector.processor_kind([text], [classes]) == "classifier"
+    assert Inspector.processor_kind([text, img], [img]) == "image"
+    assert Inspector.processor_kind([img, text], [text, img]) == "vision"
+    assert Inspector.processor_kind([text], [audio]) == "speech"
+    assert Inspector.processor_kind([StreamType(data_type="file", view="audio")], [text]) == "transcribe"
+    scores = StreamType(data_type="tensor", tensor_shape=(1, 3), tensor_dtype="torch.float32")
+    assert Inspector.processor_kind([file], [scores]) == "tensor"
+
+    # A file that declares nothing can be anything: a text out of it stays a chat
+    assert Inspector.processor_kind([file], [text]) == "chat"

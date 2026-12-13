@@ -117,7 +117,8 @@ def test_an_idle_lone_wolf_records_its_attempts_and_the_status_carries_them(harn
         assert status["events_dropped"] == 0
 
         resources = status["resources"]
-        assert resources["t"] == status["t"] and resources["model"] is not None
+        assert resources["t"] == status["t"]
+        assert resources["processor"] == {"kind": "chat", "name": "function", "model": None}
         assert resources["connections"] == [{"peer": "inspector-peer", "pool": conn.IN_PUBLIC, "rtt_ms": 12.5}]
         assert resources["rss_mb"] > 0 and resources["sys_mem_used_gb"] > 0
         print("\nstatus v2:", json.dumps(status))
@@ -240,3 +241,66 @@ def test_an_idle_agent_makes_one_row_over_many_ticks(harness_clock):
     entries = asyncio.run(_scenario())
     assert [(e["kind"], e.get("outcome"), e.get("count")) for e in entries] == [
         ("action_start", None, None), ("action_end", "failed", 20)]
+
+
+def test_a_failed_action_carries_the_cause_that_was_noted_for_it(harness_clock):
+    from types import SimpleNamespace
+    agent = SimpleNamespace()
+    machine = SimpleNamespace(agent=agent)
+    agent.behav_lone_wolf = machine
+    send = SimpleNamespace(id=3, name="send")
+    events = InspectorEvents()
+    events.start()
+
+    events.add_action("action_start", machine, send, state="ready", to="asked", requester="system")
+    events.note_failure("x" * 300)
+    events.add_action("action_end", machine, send, outcome="failed")
+    assert events.entries[-1]["reason"] == "x" * InspectorEvents.MAX_REASON_CHARS
+
+    # A cause belongs to its attempt only: the next failure without one carries none
+    events.add("log", ch="USER", msg="next")
+    _attempt(events, machine, send)
+    assert "reason" not in events.entries[-1]
+
+
+def test_the_end_of_an_interaction_says_why_in_short(harness_clock):
+    from types import SimpleNamespace
+    from unaiverse.interaction import CompletionReason
+    events = InspectorEvents()
+    events.start()
+    interaction = SimpleNamespace(is_system=lambda: False, uuid="u", action_name="process", requester="B",
+                                  destination_state=None)
+    for reason in (CompletionReason.TIMEOUT, CompletionReason.REJECTED, CompletionReason.DISCONNECTED,
+                   CompletionReason.OK):
+        events.add_interaction_end(interaction, reason)
+    assert [e["reason"] for e in events.entries] == ["timeout", "refused", "peer_gone", "ok"]
+
+
+def test_a_processor_that_raises_gives_its_message_as_the_reason(harness_clock):
+    """A asks "process" to B, whose processor raises: B's failed attempt carries the text of the exception."""
+    def _broken(x):
+        raise RuntimeError("HTTP 429")
+
+    async def _scenario():
+        sb = InProcSwitchboard()
+        node_a, agent_a, conn_a = _agent("A-pub", "node-A", "A-world", sb)
+        conn_b = InProcNodeConn("node-B", "B-pub", "B-world", sb)
+        node_b, agent_b = build_real_agent_node("B-pub", proc=_broken, proc_inputs=["text"], proc_outputs=["text"],
+                                                conn=conn_b, node_id="node-B", world_peer_id="B-world",
+                                                role="public_agent")
+        conn_a.register_peer("B-pub", node_id="node-B", role=ROLE_PUBLIC, pool=conn_a.IN_PUBLIC)
+        await agent_a.add_agent("B-pub", agent_b.node_profile)
+        conn_b.register_peer("A-pub", node_id="node-A", role=ROLE_PUBLIC, pool=conn_b.IN_PUBLIC)
+        await agent_b.add_agent("A-pub", agent_a.node_profile)
+        agent_a.behav.enable(False)
+        agent_b.behav.enable(False)
+
+        inspector_events.start()
+        assert await agent_a.send(action_name="process", target="B-pub", data_samples={"proc_output_0": "hi"})
+        for _ in range(8):
+            await tick(node_a)
+            await tick(node_b)
+
+    asyncio.run(_scenario())
+    reasons = [e.get("reason") for e in inspector_events.entries if e["kind"] == "action_end"]
+    assert "HTTP 429" in reasons

@@ -32,6 +32,7 @@ from unaiverse.streams.dataprops import DataProps
 from unaiverse.modules.utils import ModuleWrapper
 from unaiverse.streams.streams import BufferedStream, Stream
 from unaiverse.networking.session.session import PeerRelation
+from unaiverse.utils.inspector_events import inspector_events
 from unaiverse.networking.session.sess_msg import WORLD_DISENGAGEMENT, GRACEFUL_SHUTDOWN
 
 
@@ -127,6 +128,7 @@ def action(func: Callable | None = None, *, needs: tuple[str, ...] | list[str] |
             else:
                 log.error(f"Action '{func.__name__}' failed since it raised an AssertionError")  # No-Debug
                 log.error(f"{traceback.format_exc()}")
+            inspector_events.note_failure(str(e) or type(e).__name__)  # The inspector tells why the attempt failed
             ret = False
         return ret
 
@@ -555,6 +557,7 @@ class Agent(AgentBasics):
             return False
         except Exception as e:
             log.error(f"Error running the processor: {e}")
+            inspector_events.note_failure(str(e) or type(e).__name__)  # The inspector tells why the attempt failed
             return False
 
         # Customizable output hook

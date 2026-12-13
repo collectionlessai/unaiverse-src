@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from unaiverse.custom import Custom
 from collections.abc import Iterator
 from unaiverse.utils.logger import log
+from unaiverse.utils.inspector_events import inspector_events
 from unaiverse.interaction import Interaction, CompletionReason
 
 if TYPE_CHECKING:
@@ -243,6 +244,7 @@ class Action:
                 interaction.set_timeout_starting_time(time.perf_counter())
 
         if interaction.is_timed_out():
+            inspector_events.note_failure("timeout")  # The inspector tells why the attempt failed
             interaction.clear_mark()
             if interaction.is_single_step():
                 await self.__on_lazy_done(CompletionReason.DISCARDED)

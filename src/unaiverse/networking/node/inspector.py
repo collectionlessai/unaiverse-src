@@ -19,6 +19,7 @@ from unaiverse.clock import clock
 from unaiverse.utils.logger import log
 from unaiverse.streams.streams import DataProps
 from unaiverse.networking.p2p.messages import Msg
+from unaiverse.streams.dataprops import StreamType
 from unaiverse.utils.inspector_events import inspector_events
 from unaiverse.networking.session.sess_msg import WORLD_DISENGAGEMENT
 
@@ -271,8 +272,9 @@ class Inspector:
             now: The time of the status.
 
         Returns:
-            The dict {t, cpu_percent, rss_mb, sys_mem_used_gb, model, connections}, where connections lists every peer
-            in a pool with the round trip of its last ping (None before the first answer).
+            The dict {t, cpu_percent, rss_mb, sys_mem_used_gb, processor, connections}, where processor is
+            {kind, name, model} (see processor()) and connections lists every peer in a pool with the round trip of its
+            last ping (None before the first answer).
         """
         hosted = self.node.hosted
         conn = self.node.conn
@@ -280,16 +282,82 @@ class Inspector:
         for peer_id, pool in list(conn.peer_id_to_pool_name.items()):
             connections.append({'peer': peer_id, 'pool': pool, 'rtt_ms': conn.get_rtt_ms(peer_id)})
 
-        # The class of the module that the processor wraps (a world has no processor)
-        model = None
-        if hosted.proc is not None:
-            model = type(hosted.proc.module).__name__
         return {'t': now,
                 'cpu_percent': self.process.cpu_percent(interval=None),
                 'rss_mb': round(self.process.memory_info().rss / 2 ** 20, 1),
                 'sys_mem_used_gb': round(psutil.virtual_memory().used / 2 ** 30, 2),
-                'model': model,
+                'processor': self.processor(),
                 'connections': connections}
+
+    def processor(self) -> dict:
+        """Tells what the processor of the hosted entity is, so that the inspector says what the agent does.
+
+        Returns:
+            The dict {kind, name, model}: kind is one of chat, classifier, image, vision, speech, transcribe, tensor or
+            none (no processor, as a sensor or a world), name is the class of the module and model is the model the
+            module declares in model_name (None when it declares none).
+        """
+        hosted = self.node.hosted
+        if hosted.proc is None or not hosted.proc_outputs:
+            return {'kind': 'none', 'name': None, 'model': None}
+        module = hosted.proc.module
+        return {'kind': Inspector.processor_kind(hosted.proc_inputs or [], hosted.proc_outputs),
+                'name': type(module).__name__,
+                'model': getattr(module, 'model_name', None)}
+
+    @staticmethod
+    def stream_view(stream_type: StreamType) -> str | None:
+        """The view of a stream of the processor: the one it declares, or the one its data type suggests.
+
+        Args:
+            stream_type: A StreamType of proc_inputs or proc_outputs.
+
+        Returns:
+            One of DataProps.VALID_VIEWS, or None for a file that declares nothing (it can be anything).
+        """
+        props = stream_type.props[0]
+        if props.view is not None:
+            return props.view
+        if props.data_type == "img":
+            return "image"
+        if props.data_type == "tensor":
+
+            # A tensor with one label per value is the probabilities of the classes of a classifier
+            return "classes" if props.tensor_labels is not None else "tensor"
+        if props.data_type == "text":
+            return "text"
+        return None
+
+    @staticmethod
+    def processor_kind(proc_inputs: list[StreamType], proc_outputs: list[StreamType]) -> str:
+        """Guesses the kind of a processor from what its first output gives and from what it reads.
+
+        Args:
+            proc_inputs: The StreamType of the inputs.
+            proc_outputs: The StreamType of the outputs (at least one).
+
+        Returns:
+            One of chat, classifier, image, vision, speech, transcribe or tensor.
+        """
+        output = Inspector.stream_view(proc_outputs[0])
+        inputs = [Inspector.stream_view(stream_type) for stream_type in proc_inputs]
+        if output == "audio":
+            return "speech"
+        if output == "classes":
+            return "classifier"
+        if output == "boxes":
+            return "vision"
+        if output == "image":
+            return "image"
+        if output in ("tensor", "series"):
+            return "tensor"
+
+        # A text out of an image describes it, a text out of audio transcribes it, any other text is a chat
+        if "image" in inputs:
+            return "vision"
+        if "audio" in inputs:
+            return "transcribe"
+        return "chat"
 
     async def send(self, status: dict) -> None:
         """Sends one status to the inspector. (async)
