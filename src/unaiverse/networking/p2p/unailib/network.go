@@ -173,6 +173,12 @@ func setupNotifiers(ni *NodeInstance) {
 				logger.Debugf("[GO] ♻️ Instance %d: Peer %s reconnected within grace period. Cleanup aborted.\n", ni.instanceIndex, remotePeerID)
 			}
 			ni.disconnectionMutex.Unlock()
+			// A connection better than the one the peer last sent a Session frame on takes its
+			// place, as a direct one that hole punching opens next to a circuit. Two nodes that
+			// each follow the other's last connection would otherwise stay on the circuit.
+			if c, ok := ni.sessionConns.Load(remotePeerID); ok && connRank(conn) > connRank(c.(network.Conn)) {
+				ni.sessionConns.CompareAndSwap(remotePeerID, c, conn)
+			}
 			askRelaySlotAgain(ni, conn)
 		},
 		DisconnectedF: func(_ network.Network, conn network.Conn) {

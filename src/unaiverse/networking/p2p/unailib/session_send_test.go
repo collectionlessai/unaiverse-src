@@ -15,6 +15,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
+	libp2pproto "github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/core/test"
 	basichost "github.com/libp2p/go-libp2p/p2p/host/basic"
 	ma "github.com/multiformats/go-multiaddr"
@@ -321,4 +322,42 @@ func TestSessionFrameGoesOnTheConnectionThePeerLastSpokeOn(t *testing.T) {
 		t.Fatalf("send of the node: %v", err)
 	}
 	waitQueued(t, other, SessionControlProtocol, "answer")
+}
+
+// Two nodes that follow each other's last connection would stay on the circuit their Session
+// began on. A direct connection that opens next to it, as hole punching gives, takes the frames.
+func TestSessionFramesMoveToADirectConnectionThatOpensAfterACircuit(t *testing.T) {
+	prevMax, prevQueueLen := MaxMessageSize, maxChannelQueueLen
+	MaxMessageSize, maxChannelQueueLen = 8<<20, 64
+	t.Cleanup(func() { MaxMessageSize, maxChannelQueueLen = prevMax, prevQueueLen })
+	a, b := newChatNode(t), newChatNode(t)
+	// The rank of the connection the last Session frame of each node arrived on.
+	arrivedOn := map[*NodeInstance]*atomic.Int64{a: {}, b: {}}
+	for ni, rank := range arrivedOn {
+		// The connection notifiers of a node, as newSlotMember sets them.
+		ni.disconnectionTimers = make(map[peer.ID]context.CancelFunc)
+		ni.webrtcConnections = make(map[peer.ID]*WebRTCConn)
+		setupNotifiers(ni)
+		ni.host.SetStreamHandler(libp2pproto.ID(SessionControlProtocol), func(s network.Stream) {
+			rank.Store(int64(connRank(s.Conn())))
+			handleSessionStream(ni, s, SessionControlProtocol)
+		})
+	}
+	send := func(from, to *NodeInstance, text string, want int, queued ...string) {
+		t.Helper()
+		if err := sendSessionFrame(from, to.host.ID(), SessionControlProtocol, []byte(text)); err != nil {
+			t.Fatalf("send of %s: %v", text, err)
+		}
+		waitQueued(t, to, SessionControlProtocol, queued...)
+		if got := int(arrivedOn[to].Load()); got != want {
+			t.Fatalf("%s arrived on a %s connection, want %s", text, connRankName(got), connRankName(want))
+		}
+	}
+
+	relayedLink(t, newChatRelay(t, true), a.host, b.host)
+	send(a, b, "hello", connRankLimited, "hello")
+	send(b, a, "answer", connRankLimited, "answer")
+	directLink(t, a.host, b.host)
+	send(a, b, "ping", connRankDirect, "hello", "ping")
+	send(b, a, "pong", connRankDirect, "answer", "pong")
 }

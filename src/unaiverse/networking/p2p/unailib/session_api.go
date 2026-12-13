@@ -132,10 +132,11 @@ func sendSessionFrame(ni *NodeInstance, pid peer.ID, protocolID string, payload 
 }
 
 // newSessionStream opens the stream of a Session frame to pid on the connection pid sent its
-// last Session frame on. go-libp2p would choose by kind, a direct connection before a relayed
-// one, and it holds a direct connection whose path died as open until its transport gives up
-// (about 50 s for WebRTC-Direct), while the peer already speaks on another one. When there
-// is no such connection, or it no longer takes a stream, go-libp2p chooses.
+// last Session frame on, or on a better one opened since (see ConnectedF). go-libp2p would
+// choose by kind, a direct connection before a relayed one, and it holds a direct connection
+// whose path died as open until its transport gives up (about 50 s for WebRTC-Direct), while
+// the peer already speaks on another one. When there is no such connection, or it no longer
+// takes a stream, go-libp2p chooses.
 func newSessionStream(ctx context.Context, ni *NodeInstance, pid peer.ID, protocolID string) (network.Stream, error) {
 	proto := libp2pproto.ID(protocolID)
 	if c, ok := ni.sessionConns.Load(pid); ok {
