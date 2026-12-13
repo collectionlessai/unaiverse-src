@@ -12,8 +12,10 @@ import pytest
 from unaiverse.clock import clock
 from unaiverse.networking.p2p.messages import Msg
 from unaiverse.networking.node.inspector import Inspector
+from unaiverse.streams.dataprops import DataProps
+from unaiverse.streams.streams import BufferedStream
 
-from inproc_harness import InProcSwitchboard, InProcNodeConn, HarnessClock, build_real_agent_node
+from inproc_harness import InProcSwitchboard, InProcNodeConn, HarnessClock, build_real_agent_node, tick, ROLE_PUBLIC
 
 pytestmark = pytest.mark.e2e
 
@@ -60,8 +62,9 @@ def test_first_status_sends_the_lone_wolf_machine_with_ids_in_a_status_of_its_ow
         node, agent, sent = _inspected_agent()
         await node.inspector.send_status()
 
-        assert len(sent) == 2
-        own, status = sent
+        assert len(sent) == 3
+        own, profiles, status = sent
+        assert profiles["behav"] is None and profiles["all_agents_profiles"] == {}
         assert own["v"] == 2 and own["machine"] == "lone_wolf"
         assert own["t"] == clock.get_time()
 
@@ -74,27 +77,33 @@ def test_first_status_sends_the_lone_wolf_machine_with_ids_in_a_status_of_its_ow
         assert status["paused"] is False and status["acks"] == []
         assert status["behav"] is None and status["all_agents_profiles"] is None
         assert "console" not in status  # The log entries of the timeline replace the old 20-line window
-        assert status["behav_status"] == {"machine": "lone_wolf", "state": "ready", "action": None, "to": None,
-                                          "step": -1}
+        assert status["behav_status"] == [{"machine": "lone_wolf", "state": "ready", "action": None, "to": None,
+                                           "step": -1}]
         print("\nown status:", json.dumps({**own, "behav": own["behav"][:80] + "..."}))
         print("status:", json.dumps(status))
 
         # Nothing changed: the next round sends the normal status only
         await node.inspector.send_status()
-        assert len(sent) == 3 and sent[2]["behav"] is None
+        assert len(sent) == 4 and sent[3]["behav"] is None
 
     asyncio.run(_scenario())
 
 
-def test_an_agent_in_a_world_shows_the_world_machine(harness_clock):
+def test_an_agent_in_a_world_shows_both_machines(harness_clock):
     async def _scenario():
         node, agent, sent = _inspected_agent(role="world_agent")
         await node.inspector.send_status()
 
-        assert sent[0]["machine"] == "world"
-        assert json.loads(sent[0]["behav"])["states"] == {"empty": agent.behav.states["empty"].to_dict()}
-        assert sent[1]["behav_status"]["machine"] == "world"
-        assert sent[1]["behav_status"]["state"] == "empty"
+        # It serves the public network and its world at the same time, so both machines travel
+        assert [own["machine"] for own in sent[:2]] == ["lone_wolf", "world"]
+        assert json.loads(sent[1]["behav"])["states"] == {"empty": agent.behav.states["empty"].to_dict()}
+        assert [(m["machine"], m["state"]) for m in sent[-1]["behav_status"]] == [("lone_wolf", "ready"),
+                                                                                ("world", "empty")]
+
+        # Its own streams exist in both contexts under the same names, and each one says its machine
+        props = sent[-1]["known_streams_props"]
+        assert props["A-pub::dm:processor-proc_output_0"]["machine"] == "lone_wolf"
+        assert props["A-world::dm:processor-proc_output_0"]["machine"] == "world"
 
     asyncio.run(_scenario())
 
@@ -135,8 +144,87 @@ def test_samples_carry_the_time_they_were_set(harness_clock):
         stream.set("hello")
         await node.inspector.send_samples()
 
-        assert samples[0][name]["data"] == "hello"
-        assert samples[0][name]["t"] == stream.get_timestamp() == clock.get_cycle_time()
+        key = "A-pub::dm:processor-" + name
+        assert samples[0][key]["data"] == "hello"
+        assert samples[0][key]["t"] == stream.get_timestamp() == clock.get_cycle_time()
+
+    asyncio.run(_scenario())
+
+
+def _record_samples(conn) -> list:
+    """Makes the conn record the samples sent to the inspector and deliver any other message as before."""
+    samples = []
+    deliver = conn.send
+
+    async def record(peer_id, channel_trail, content_type, content=None, **kwargs):
+        if peer_id != INSPECTOR_PEER:
+            return await deliver(peer_id, channel_trail=channel_trail, content_type=content_type, content=content,
+                                 **kwargs)
+        samples.append({key: sample["data"] for key, sample in content.items()})
+        return True
+    conn.send = record
+    return samples
+
+
+def test_the_question_and_the_answer_of_a_chat_reach_the_inspector(harness_clock):
+    """The data of a chat are stored under the uuid of their interaction. Those of the chat that ended before the
+    inspector arrived stay out."""
+    async def _scenario():
+        sb = InProcSwitchboard()
+        nodes, agents, conns = {}, {}, {}
+        for peer in ("A", "B"):
+            conns[peer] = InProcNodeConn(node_id="node-" + peer, public_peer_id=peer + "-pub",
+                                         world_peer_id=peer + "-world", switchboard=sb)
+            nodes[peer], agents[peer] = build_real_agent_node(
+                peer + "-pub", proc=lambda x: "echo: " + x, proc_inputs=["text"], proc_outputs=["text"],
+                conn=conns[peer], node_id="node-" + peer, world_peer_id=peer + "-world", role="public_agent")
+            agents[peer].behav.enable(False)
+        for peer, other in (("A", "B"), ("B", "A")):
+            conns[peer].register_peer(other + "-pub", node_id="node-" + other, role=ROLE_PUBLIC,
+                                      pool=conns[peer].IN_PUBLIC)
+            await agents[peer].add_agent(other + "-pub", agents[other].node_profile)
+
+        async def chat(text):
+            assert await agents["A"].send(action_name="process", target="B-pub", data_samples={"proc_output_0": text})
+            for _ in range(8):
+                await tick(nodes["A"])
+                await tick(nodes["B"])
+                harness_clock.next_cycle()
+
+        await chat("before")
+        inspector = Inspector(nodes["B"])
+        inspector.activate(INSPECTOR_PEER)
+        samples = _record_samples(conns["B"])
+        await chat("hi")
+        await inspector.send_samples()
+
+        assert samples == [{"B-pub::dm:processor-proc_output_0": "echo: hi"},
+                           {"A-pub::dm:processor-proc_output_0": "hi"}]
+
+        # Each sample travels once
+        await inspector.send_samples()
+        assert len(samples) == 2
+
+    asyncio.run(_scenario())
+
+
+def test_the_inspector_does_not_move_a_buffered_stream(harness_clock):
+    async def _scenario():
+        node, agent, sent = _inspected_agent()
+        samples = _record_samples(node.conn)
+        stream = BufferedStream(props=DataProps(name="queue", data_type="text"), is_queue=True)
+        stream.enable()
+        agent.known_streams = {"A-pub::dm:queue": {"queue": stream}}
+        stream.set("first")
+        harness_clock.next_cycle()
+        stream.set("second")
+
+        # The inspector shows the newest sample, and the agent still reads the queue from the first one
+        await node.inspector.send_samples()
+        assert samples == [{"A-pub::dm:queue-queue": "second"}]
+        assert stream.get(requested_by="process") == "first"
+        harness_clock.next_cycle()
+        assert stream.get(requested_by="process") == "second"
 
     asyncio.run(_scenario())
 
@@ -172,8 +260,8 @@ def test_a_new_inspect_on_sends_the_machine_again(harness_clock):
         node.inspector.activate(INSPECTOR_PEER)
         await node.inspector.send_status()
 
-        assert [s.get("machine") for s in sent] == ["lone_wolf", None, "lone_wolf", None]
-        assert sent[2]["behav"] is not None
+        assert [s.get("machine") for s in sent] == ["lone_wolf", None, None] * 2
+        assert sent[3]["behav"] is not None
 
     asyncio.run(_scenario())
 

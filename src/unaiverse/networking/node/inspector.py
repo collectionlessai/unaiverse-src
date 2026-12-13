@@ -17,9 +17,9 @@ import psutil
 from typing import TYPE_CHECKING
 from unaiverse.clock import clock
 from unaiverse.utils.logger import log
-from unaiverse.streams.streams import DataProps
 from unaiverse.networking.p2p.messages import Msg
 from unaiverse.streams.dataprops import StreamType
+from unaiverse.streams.streams import Stream, DataProps
 from unaiverse.utils.inspector_events import inspector_events
 from unaiverse.networking.session.sess_msg import WORLD_DISENGAGEMENT
 
@@ -55,6 +55,9 @@ class Inspector:
         # What the last status carried, so that the large parts go out only when they change
         self.cache = Inspector.empty_cache()
 
+        # The cycle time of the INSPECT_ON: the samples set before it stay out
+        self.activated_at = 0.
+
         # The answers to the commands received since the last status, which carries them
         self.acks = []
 
@@ -68,7 +71,7 @@ class Inspector:
     @staticmethod
     def empty_cache() -> dict:
         """The cache of a new inspector, which has received nothing yet."""
-        return {"behav": None, "known_streams_count": 0, "all_agents": None}
+        return {"behav": {}, "known_streams": set(), "all_agents": None}
 
     def activate(self, peer_id: str) -> None:
         """Starts feeding the inspector that sent INSPECT_ON from this peer.
@@ -82,6 +85,7 @@ class Inspector:
         # A new view knows nothing yet: the next status sends the machine and the profiles again, and the timeline
         # starts empty
         self.cache = Inspector.empty_cache()
+        self.activated_at = clock.get_cycle_time()
         inspector_events.start()
         log.misc("Inspector activated")
 
@@ -158,19 +162,20 @@ class Inspector:
             log.error(error)
         self.acks.append({'id': cmd_id, 'cmd': cmd, 'ok': error is None, 'error': error, 't': clock.get_time()})
 
-    def running_machine(self) -> tuple[str, "HybridStateMachine | None"]:
-        """Tells which machine the hosted entity runs now, the world one first.
+    def running_machines(self) -> dict[str, "HybridStateMachine"]:
+        """Tells which machines the hosted entity runs now.
 
         Returns:
-            The name of the machine ("world" or "lone_wolf") and the machine (None if the node has none).
+            The machines by name: "lone_wolf" serves the public network and "world" the world the agent is in. An agent
+            in a world ticks both in parallel (behave()), while a world node has only its own machine.
         """
         hosted = self.node.hosted
-
-        # An agent runs both machines in a world (behave() ticks the world one first) and only the lone-wolf one
-        # outside; a world node has only its own machine
-        if hosted.is_world or hosted.in_world():
-            return "world", hosted.behav
-        return "lone_wolf", hosted.behav_lone_wolf
+        machines = {}
+        if not hosted.is_world and hosted.behav_lone_wolf is not None:
+            machines["lone_wolf"] = hosted.behav_lone_wolf
+        if (hosted.is_world or hosted.in_world()) and hosted.behav is not None:
+            machines["world"] = hosted.behav
+        return machines
 
     @staticmethod
     def machine_status(name: str, machine: "HybridStateMachine") -> dict:
@@ -230,32 +235,35 @@ class Inspector:
         node = self.node
         hosted = node.hosted
         now = clock.get_time()
-        machine_name, machine = self.running_machine()
+        machines = self.running_machines()
 
-        # The machine, the first time and when the agent moves to the other one (a world gives a new one with a role)
-        behav = None
-        if self.cache['behav'] is not machine:
-            self.cache['behav'] = machine
-            if machine is not None:
-
-                # A string as before, and an argument of an action that JSON cannot hold travels as its text
-                behav = json.dumps(machine.to_dict(with_ids=True), default=str)
+        # Each machine in a status of its own, the first time and when it is replaced (a world gives a new one with a
+        # role). It is a string as before, and an argument of an action that JSON cannot hold travels as its text
+        for name, machine in machines.items():
+            if self.cache['behav'].get(name) is not machine:
+                await self.send({'v': 2, 't': now, 'machine': name,
+                                 'behav': json.dumps(machine.to_dict(with_ids=True), default=str),
+                                 'all_agents_profiles': None})
+        self.cache['behav'] = machines
         all_agents_profiles = self.changed_profiles()
-        if behav is not None or all_agents_profiles is not None:
-            await self.send({'v': 2, 't': now, 'machine': machine_name, 'behav': behav,
-                             'all_agents_profiles': all_agents_profiles})
+        if all_agents_profiles is not None:
+            await self.send({'v': 2, 't': now, 'behav': None, 'all_agents_profiles': all_agents_profiles})
 
-        # Collecting known streams info
-        if self.cache['known_streams_count'] != len(hosted.known_streams):
-            self.cache['known_streams_count'] = len(hosted.known_streams)
-            known_streams_props = {(k + "-" + name): v.get_props().to_dict() for k, stream_dict in
-                                   hosted.known_streams.items() for name, v in stream_dict.items()}
-        else:
-            known_streams_props = None
+        # Collecting known streams info, only when the streams changed (their names and not their count: a partner
+        # replaced by another one leaves the count as it was)
+        known_streams_props = None
+        known_streams = {net_hash + "-" + name for net_hash, stream_dict in hosted.known_streams.items()
+                         for name in stream_dict}
+        if self.cache['known_streams'] != known_streams:
+            self.cache['known_streams'] = known_streams
+            known_streams_props = {}
+            for net_hash, stream_dict in hosted.known_streams.items():
+                for name, stream in stream_dict.items():
+                    known_streams_props[net_hash + "-" + name] = {**stream.get_props().to_dict(),
+                                                                  'machine': self.machine_of_stream(net_hash)}
 
-        behav_status = None
-        if machine is not None:
-            behav_status = Inspector.machine_status(machine_name, machine)
+        # One entry per machine, since an agent in a world works there and in the public network at the same time
+        behav_status = [Inspector.machine_status(name, machine) for name, machine in machines.items()]
 
         # The normal status (behav and all_agents_profiles stay null for the inspectors that read them here)
         acks = self.acks
@@ -268,6 +276,20 @@ class Inspector:
                          'all_agents_profiles': None,
                          'known_streams_props': known_streams_props})
         await self.send_samples()
+
+    def machine_of_stream(self, net_hash: str) -> str:
+        """Tells which machine works on a stream, so that the inspector keeps the public network and the world apart.
+
+        Args:
+            net_hash: The net hash of the stream, which starts with the peer that owns it.
+
+        Returns:
+            "lone_wolf" for the streams of the public network, "world" for those of the world.
+        """
+        peer_id = DataProps.peer_id_from_net_hash(net_hash)
+        if peer_id == self.node.get_public_peer_id() or peer_id in self.node.hosted.public_agents:
+            return "lone_wolf"
+        return "world"
 
     def resources(self, now: float) -> dict:
         """Takes the snapshot of the resources that every status carries.
@@ -380,34 +402,30 @@ class Inspector:
             log.error("Failed to send data to the inspector")
 
     async def send_samples(self) -> None:
-        """Sends the new sample of each stream (not pubsub) to the inspector, one message per group. (async)"""
-        node = self.node
-        hosted = node.hosted
-        my_peer_ids = (node.get_public_peer_id(), node.get_world_peer_id())
-        for net_hash, streams_dict in list(hosted.known_streams.items()):  # A copy: the loop awaits
-            peer_id = DataProps.peer_id_from_net_hash(net_hash)
+        """Sends the new samples of the streams to the inspector, one message per group and interaction (async).
 
-            # Preparing sample dict
-            something_to_send = False
-            content = {name: {} for name in streams_dict.keys()}
+        A sample is named "<net hash>-<name>" as in known_streams_props. The name alone is not enough: an agent has the
+        same streams in the public network and in its world.
+        """
+        for net_hash, streams_dict in list(self.node.hosted.known_streams.items()):  # A copy: the loop awaits
+
+            # The data of a chat are stored under the uuid of their interaction, the data of a sensor under None
+            contents = {}
             for name, stream in streams_dict.items():
-                data = stream.get(requested_by="__send_to_inspector")
+                for uuid in list(stream.data_by_uuid):
 
-                if data is not None:
-                    something_to_send = True
+                    # The get() of the base class on purpose: the one of a buffered stream moves to the next sample,
+                    # and the inspector would take it away from the agent
+                    data = Stream.get(stream, requested_by="__send_to_inspector", uuid=uuid)
+                    if data is None or stream.get_timestamp(uuid) < self.activated_at:
+                        continue
+                    contents.setdefault(uuid, {})[net_hash + "-" + name] = \
+                        {'data': data, 'data_tag': stream.get_tag(uuid), 'data_uuid': uuid,
+                         't': stream.get_timestamp(uuid)}
 
-                log.debug(f"[Inspector.send_samples] Preparing to send stream samples from {net_hash}, {name}")
-                content[(peer_id + "|" + name) if peer_id not in my_peer_ids else name] = \
-                    {'data': data, 'data_tag': stream.get_tag(), 'data_uuid': None, 't': stream.get_timestamp()}
-
-            # Checking if there is something valid in this group of streams to send to inspector
-            if not something_to_send:
-                log.debug(f"[Inspector.send_samples] No stream samples to send to inspector for {net_hash}, "
-                          f"all internal streams returned None")
-                continue
-
-            log.debug(f"[Inspector.send_samples] Sending samples of {net_hash} by direct message, to inspector")
-            name_or_group = DataProps.name_or_group_from_net_hash(net_hash)
-            if not (await node.conn.send(self.peer_id, channel_trail=name_or_group,
-                                         content_type=Msg.STREAM_SAMPLE, content=content)):
-                log.error(f"Failed to send stream sample data to the inspector (hash: {net_hash})")
+            for content in contents.values():
+                log.debug(f"[Inspector.send_samples] Sending samples of {net_hash} by direct message, to inspector")
+                if not (await self.node.conn.send(self.peer_id,
+                                                  channel_trail=DataProps.name_or_group_from_net_hash(net_hash),
+                                                  content_type=Msg.STREAM_SAMPLE, content=content)):
+                    log.error(f"Failed to send stream sample data to the inspector (hash: {net_hash})")
