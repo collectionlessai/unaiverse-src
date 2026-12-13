@@ -15,11 +15,14 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"time"
 	"unsafe"
 
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	libp2pproto "github.com/libp2p/go-libp2p/core/protocol"
+	basichost "github.com/libp2p/go-libp2p/p2p/host/basic"
+	msmux "github.com/multiformats/go-multistream"
 )
 
 // SendOnProtocol opens a fresh outbound libp2p stream to peerID on the given
@@ -70,19 +73,16 @@ func SendOnProtocol(
 // peer when there is one that takes it (see takesSessionFrames): where that channel is the
 // only direct path, a stream would run on a relay circuit that is cut every two minutes.
 // In every other case, and when that send fails, it opens a fresh stream on the Session
-// protocol, writes the frame and closes the stream: the dial (when there is no connection),
-// the opening of the stream and the write share the budget of SessionSendTimeout.
+// protocol (see newSessionStream), writes the frame and closes the stream: the dial (when
+// there is no connection), the opening of the stream and the write share the budget of
+// SessionSendTimeout.
 func sendSessionFrame(ni *NodeInstance, pid peer.ID, protocolID string, payload []byte) error {
 	if sendSessionFrameOnDataChannel(ni, pid, protocolID, payload) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ni.ctx, SessionSendTimeout)
 	defer cancel()
-	s, err := ni.host.NewStream(
-		network.WithAllowLimitedConn(ctx, protocolID),
-		pid,
-		libp2pproto.ID(protocolID),
-	)
+	s, err := newSessionStream(network.WithAllowLimitedConn(ctx, protocolID), ni, pid, protocolID)
 	if err != nil {
 		return fmt.Errorf("NewStream(%s, %s) failed: %w", pid, protocolID, err)
 	}
@@ -127,8 +127,53 @@ func sendSessionFrame(ni *NodeInstance, pid peer.ID, protocolID string, payload 
 		_ = s.Close()
 	}()
 
-	logger.Infof("[GO] 📤 Instance %d: Sent %d bytes on %s to %s\n", ni.instanceIndex, len(payload), protocolID, pid)
+	logger.Infof("[GO] 📤 Instance %d: Sent %d bytes on %s to %s via %s\n", ni.instanceIndex, len(payload), protocolID, pid, s.Conn().RemoteMultiaddr())
 	return nil
+}
+
+// newSessionStream opens the stream of a Session frame to pid on the connection pid sent its
+// last Session frame on. go-libp2p would choose by kind, a direct connection before a relayed
+// one, and it holds a direct connection whose path died as open until its transport gives up
+// (about 50 s for WebRTC-Direct), while the peer already speaks on another one. When there
+// is no such connection, or it no longer takes a stream, go-libp2p chooses.
+func newSessionStream(ctx context.Context, ni *NodeInstance, pid peer.ID, protocolID string) (network.Stream, error) {
+	proto := libp2pproto.ID(protocolID)
+	if c, ok := ni.sessionConns.Load(pid); ok {
+		s, err := c.(network.Conn).NewStream(ctx)
+		if err == nil {
+			if err = s.SetProtocol(proto); err == nil {
+				// The peer has just sent a frame on this protocol, so it is proposed together
+				// with the frame and not negotiated first, as host.NewStream does for a protocol
+				// the peer is known to speak.
+				return &lazyStream{Stream: s, rw: msmux.NewMSSelect(s, proto)}, nil
+			}
+			s.Reset()
+		}
+		logger.Debugf("[GO] Instance %d: no stream on the connection %s sent its last Session frame on, go-libp2p chooses: %v\n", ni.instanceIndex, pid, err)
+	}
+	return ni.host.NewStream(ctx, pid, proto)
+}
+
+// lazyStream is a stream whose protocol is proposed with its first write, wrapped as go-libp2p's
+// host wraps one: reads and writes go through the negotiation, CloseWrite sends the proposal
+// if nothing was written, and Close waits for the peer's answer to it only for a while.
+type lazyStream struct {
+	network.Stream
+	rw msmux.LazyConn
+}
+
+func (s *lazyStream) Read(b []byte) (int, error)  { return s.rw.Read(b) }
+func (s *lazyStream) Write(b []byte) (int, error) { return s.rw.Write(b) }
+
+func (s *lazyStream) CloseWrite() error {
+	// An error of the flush shows on a read, as in go-libp2p.
+	_ = s.rw.Flush()
+	return s.Stream.CloseWrite()
+}
+
+func (s *lazyStream) Close() error {
+	_ = s.Stream.SetReadDeadline(time.Now().Add(basichost.DefaultNegotiationTimeout))
+	return s.rw.Close()
 }
 
 // SignWithHostKey signs `data` with the host's libp2p private key (Ed25519 by default).

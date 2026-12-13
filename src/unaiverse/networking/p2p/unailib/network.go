@@ -178,6 +178,7 @@ func setupNotifiers(ni *NodeInstance) {
 		DisconnectedF: func(_ network.Network, conn network.Conn) {
 			remotePeerID := conn.RemotePeer()
 			logger.Debugf("[GO] 🔔 Instance %d: Event - Disconnected from %s\n", ni.instanceIndex, remotePeerID)
+			ni.sessionConns.CompareAndDelete(remotePeerID, conn)
 
 			// Get the host for this instance to query its network state.
 			if ni.host == nil {

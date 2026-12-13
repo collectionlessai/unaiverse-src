@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -220,4 +221,104 @@ func TestSessionSendDoesNotWaitForAPeerThatNeverAnswersTheStream(t *testing.T) {
 			}
 		})
 	}
+}
+
+// frozenLink forwards the TCP connections it accepts to a target until it is frozen. From then
+// on whatever arrives on either side is dropped and nothing is closed: the path died under the
+// connection, and neither end hears of it.
+type frozenLink struct {
+	addr   ma.Multiaddr
+	frozen atomic.Bool
+}
+
+func newFrozenLink(t *testing.T, target net.Addr) *frozenLink {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	addr, err := manet.FromNetAddr(ln.Addr())
+	if err != nil {
+		t.Fatalf("address: %v", err)
+	}
+	link := &frozenLink{addr: addr}
+	go func() {
+		for {
+			in, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			out, err := net.Dial("tcp", target.String())
+			if err != nil {
+				in.Close()
+				continue
+			}
+			t.Cleanup(func() { in.Close(); out.Close() })
+			go link.forward(in, out)
+			go link.forward(out, in)
+		}
+	}()
+	return link
+}
+
+// forward copies from src to dst while the link is not frozen. When src ends, dst is left
+// open: a close does not get through a dead path either.
+func (l *frozenLink) forward(src, dst net.Conn) {
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := src.Read(buf)
+		if err != nil {
+			return
+		}
+		if !l.frozen.Load() {
+			_, _ = dst.Write(buf[:n])
+		}
+	}
+}
+
+// A peer with a direct connection and a relay circuit to the node loses the path of the direct
+// one. It gives that connection up and speaks on the circuit, while the node still holds the
+// direct one as open, as go-libp2p holds a WebRTC-Direct connection for about 50 s after its
+// address vanished. The node's answer must go on the circuit, where the peer spoke, and not on
+// the direct connection that go-libp2p prefers.
+func TestSessionFrameGoesOnTheConnectionThePeerLastSpokeOn(t *testing.T) {
+	prevMax, prevQueueLen := MaxMessageSize, maxChannelQueueLen
+	MaxMessageSize, maxChannelQueueLen = 8<<20, 64
+	t.Cleanup(func() { MaxMessageSize, maxChannelQueueLen = prevMax, prevQueueLen })
+	node, other := newChatNode(t), newChatNode(t)
+	relayedLink(t, newChatRelay(t, true), other.host, node.host)
+
+	nodeAddr, err := manet.ToNetAddr(node.host.Addrs()[0])
+	if err != nil {
+		t.Fatalf("address: %v", err)
+	}
+	link := newFrozenLink(t, nodeAddr)
+	other.host.Peerstore().ClearAddrs(node.host.ID())
+	other.host.Peerstore().AddAddr(node.host.ID(), link.addr, time.Hour)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	direct, err := other.host.Network().DialPeer(network.WithForceDirectDial(ctx, "test"), node.host.ID())
+	if err != nil {
+		t.Fatalf("direct connection: %v", err)
+	}
+	if !direct.RemoteMultiaddr().Equal(link.addr) {
+		t.Fatalf("the direct connection goes to %s, not through the link", direct.RemoteMultiaddr())
+	}
+	waitUntil(t, "the direct connection on the node", func() bool {
+		return bestConnRank(node, other.host.ID()) == connRankDirect
+	})
+
+	link.frozen.Store(true)
+	// As a browser does when the ICE of a WebRTC-Direct connection goes disconnected.
+	direct.Close()
+	if err := sendSessionFrame(other, node.host.ID(), SessionControlProtocol, []byte("resume")); err != nil {
+		t.Fatalf("send of the peer: %v", err)
+	}
+	waitQueued(t, node, SessionControlProtocol, "resume")
+
+	if err := sendSessionFrame(node, other.host.ID(), SessionControlProtocol, []byte("answer")); err != nil {
+		t.Fatalf("send of the node: %v", err)
+	}
+	waitQueued(t, other, SessionControlProtocol, "answer")
 }
