@@ -153,8 +153,8 @@ class Inspector:
                 log.user("Inspector asked to save")
                 if arg is None:
                     error = "Missing inspector arguments!"
-                else:
-                    node.hosted.save(arg)
+                elif not node.hosted.save(arg):
+                    error = "Nothing to save: the processor of this agent is not a PyTorch module"
             else:
                 error = f"Unknown inspector command: {cmd}"
 

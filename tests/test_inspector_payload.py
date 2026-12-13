@@ -254,6 +254,11 @@ def test_commands_are_answered_in_the_next_status(harness_clock):
         await node.inspector.send_status()
         assert sent[-1]["acks"] == []
 
+        # The processor is a plain function: save() does nothing and the answer says it
+        await node.inspector.handle_command("save", "", "c4")
+        await node.inspector.send_status()
+        assert sent[-1]["acks"][0]["ok"] is False and "Nothing to save" in sent[-1]["acks"][0]["error"]
+
     asyncio.run(_scenario())
 
 
