@@ -71,7 +71,7 @@ class Inspector:
     @staticmethod
     def empty_cache() -> dict:
         """The cache of a new inspector, which has received nothing yet."""
-        return {"behav": {}, "known_streams": set(), "all_agents": None}
+        return {"behav": {}, "known_streams": {}, "all_agents": None}
 
     def activate(self, peer_id: str) -> None:
         """Starts feeding the inspector that sent INSPECT_ON from this peer.
@@ -226,17 +226,22 @@ class Inspector:
             await self.send({'v': 2, 't': now, 'behav': None, 'all_agents_profiles': all_agents_profiles})
 
         # Collecting known streams info, only when the streams changed (their names and not their count: a partner
-        # replaced by another one leaves the count as it was)
+        # replaced by another one leaves the count as it was) or the processor read one for the first time
         known_streams_props = None
-        known_streams = {net_hash + "-" + name for net_hash, stream_dict in hosted.known_streams.items()
-                         for name in stream_dict}
+        known_streams = {}
+        for net_hash, stream_dict in hosted.known_streams.items():
+            for name, stream in stream_dict.items():
+                key = net_hash + "-" + name
+                known_streams[key] = self.cache['known_streams'].get(key, False) or Inspector.read_by_processor(stream)
         if self.cache['known_streams'] != known_streams:
             self.cache['known_streams'] = known_streams
             known_streams_props = {}
             for net_hash, stream_dict in hosted.known_streams.items():
                 for name, stream in stream_dict.items():
-                    known_streams_props[net_hash + "-" + name] = {**stream.get_props().to_dict(),
-                                                                  'machine': self.machine_of_stream(net_hash)}
+                    key = net_hash + "-" + name
+                    known_streams_props[key] = {**stream.get_props().to_dict(),
+                                                'machine': self.machine_of_stream(net_hash),
+                                                'processed': known_streams[key]}
 
         # One entry per machine, since an agent in a world works there and in the public network at the same time
         behav_status = [{'machine': name, **machine.get_status()} for name, machine in machines.items()]
@@ -252,6 +257,19 @@ class Inspector:
                          'all_agents_profiles': None,
                          'known_streams_props': known_streams_props})
         await self.send_samples()
+
+    @staticmethod
+    def read_by_processor(stream: Stream) -> bool:
+        """Tells whether the processor read some of the data a stream holds now. A node also receives data that its
+        processor never sees (a temperature, the camera of another node), and the inspector shows them apart.
+
+        Args:
+            stream: The stream.
+
+        Returns:
+            True if the action "process" read at least one of its samples.
+        """
+        return any("process" in data.data_timestamp_when_got_by for data in stream.data_by_uuid.values())
 
     def machine_of_stream(self, net_hash: str) -> str:
         """Tells which machine works on a stream, so that the inspector keeps the public network and the world apart.

@@ -13,7 +13,7 @@ from unaiverse.clock import clock
 from unaiverse.networking.p2p.messages import Msg
 from unaiverse.networking.node.inspector import Inspector
 from unaiverse.streams.dataprops import DataProps
-from unaiverse.streams.streams import BufferedStream
+from unaiverse.streams.streams import Stream, BufferedStream
 
 from inproc_harness import InProcSwitchboard, InProcNodeConn, HarnessClock, build_real_agent_node, tick, ROLE_PUBLIC
 
@@ -104,6 +104,17 @@ def test_an_agent_in_a_world_shows_both_machines(harness_clock):
         props = sent[-1]["known_streams_props"]
         assert props["A-pub::dm:processor-proc_output_0"]["machine"] == "lone_wolf"
         assert props["A-world::dm:processor-proc_output_0"]["machine"] == "world"
+        assert props["A-pub::dm:processor-proc_output_0"]["processed"] is False
+
+        # The props travel again when the processor reads a stream for the first time, and the answer stays true
+        stream = agent.known_streams["A-pub::dm:processor_in"]["proc_input_0"]
+        stream.set("hi")
+        stream.get(requested_by="process")
+        await node.inspector.send_status()
+        assert sent[-1]["known_streams_props"]["A-pub::dm:processor_in-proc_input_0"]["processed"] is True
+        stream.clear_all_data()
+        await node.inspector.send_status()
+        assert sent[-1]["known_streams_props"] is None
 
     asyncio.run(_scenario())
 
@@ -208,6 +219,14 @@ def test_the_question_and_the_answer_of_a_chat_reach_the_inspector(harness_clock
         # Each sample travels once
         await inspector.send_samples()
         assert len(samples) == 2
+
+        # The processor read the question. A temperature that arrives and that nobody processes is told apart
+        question = agents["B"].known_streams["A-pub::dm:processor"]["proc_output_0"]
+        temperature = Stream(props=DataProps(name="temperature", data_type="text", group="sensors"))
+        temperature.enable()
+        temperature.set("21.4")
+        assert Inspector.read_by_processor(question) is True
+        assert Inspector.read_by_processor(temperature) is False
 
     asyncio.run(_scenario())
 
