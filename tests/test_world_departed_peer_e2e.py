@@ -6,6 +6,8 @@ publishes again; while the host publishes nothing (frozen, or gone), every
 ``connect_by_role`` of a role found it there and asked to get in touch, and each ask was
 cut by the perimeter of the member. The others now leave it out until a roster newer than
 the one they held at the goodbye, a Session with it established again, or their own leave.
+A roster that comes after a silence of the host may still list it (#70): then it stays out
+while listed, up to the time the host takes to find it gone and end its reconnect window.
 
 The node is an agent on the REAL ``Node`` loop methods over a REAL ``NodeConn``, in a world,
 and the member is a remote SessionManager; only the transports are fake.
@@ -153,6 +155,54 @@ def test_a_roster_of_the_tag_held_at_the_goodbye_does_not_bring_it_back(stepped_
         world.publish(TAG)
         await world.cycle()
         assert not await world.asks_for_the_member()
+
+    asyncio.run(_scenario())
+
+
+def test_a_roster_after_a_silence_of_the_host_does_not_bring_it_back(stepped_clock, root_keys, broadcaster_role):
+    """#70: the host was frozen when the member left and stopped, so the rosters it publishes
+    from its thaw still list the member, until it finds it gone and its reconnect window ends."""
+    async def _scenario():
+        world = await _member_left(root_keys, broadcaster_role)
+        world.conn._rendezvous_at = time.monotonic() - 60.
+        for tag in (TAG + 1, TAG + 2):
+            world.publish(tag)
+            await world.cycle()
+            assert not await world.asks_for_the_member()
+
+    asyncio.run(_scenario())
+
+
+def test_a_member_kept_out_after_a_silence_of_the_host_is_back_once_a_roster_unlists_it(stepped_clock, root_keys,
+                                                                                       broadcaster_role):
+    """The host ended the member's Session: if the member joins again, its new entry is believed."""
+    async def _scenario():
+        world = await _member_left(root_keys, broadcaster_role)
+        world.conn._rendezvous_at = time.monotonic() - 60.
+        world.publish(TAG + 1)
+        await world.cycle()
+        world.roster = {"update_count": TAG + 2, "peers": []}
+        await world.cycle()
+        world.publish(TAG + 3)
+        await world.cycle()
+        assert await world.asks_for_the_member()
+
+    asyncio.run(_scenario())
+
+
+def test_a_member_kept_out_after_a_silence_of_the_host_is_back_after_the_hold(stepped_clock, root_keys,
+                                                                              broadcaster_role):
+    """A member that joined again while the host still listed it is never unlisted, and it
+    may never get in touch with us itself (a broadcaster does not dial its users)."""
+    async def _scenario():
+        world = await _member_left(root_keys, broadcaster_role)
+        world.conn._rendezvous_at = time.monotonic() - 60.
+        world.publish(TAG + 1)
+        await world.cycle()
+        world.conn._departed_until[MEMBER] -= 3600.
+        world.publish(TAG + 2)
+        await world.cycle()
+        assert await world.asks_for_the_member()
 
     asyncio.run(_scenario())
 
