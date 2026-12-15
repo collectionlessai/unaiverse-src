@@ -811,7 +811,7 @@ def test_decision_hook_rejects_malformed_profile():
         node, conn = build_agent_node_shell(NODE_PEER)
         remote_sm, remote_conn, remote_inbox = make_remote_peer(
             REMOTE_PEER, "remote-node", conn.inbox_by_p2p[NodeConn.P2P_PUBLIC],
-            profile_factory=lambda: {"node_id": "remote-node"})  # no static/dynamic/cv
+            profile_factory=lambda peer_id: {"node_id": "remote-node"})  # no static/dynamic/cv
         conn.send_inbox = remote_inbox
         remote_conn.connect_returns = (NODE_PEER, False)
         remote_events = await _establish_inbound(node, conn, remote_sm, remote_inbox)

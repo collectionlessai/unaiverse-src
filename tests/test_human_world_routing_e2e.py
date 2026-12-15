@@ -63,6 +63,7 @@ def _build_world_and_sender():
     node_w.world = FakeWorld()
     node_w.agent = None
     node_w.profile = FakeNodeProfile("node-W", world_peer_id="W-world")
+    node_w.inspector_session_peers = set()
     return sb, conn_w, conn_h, node_w
 
 

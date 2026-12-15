@@ -76,7 +76,7 @@ def _conn():
     conn = NodeConn(max_connections=16, is_world_node=False, public_key=None, token=None,
                     local_node_id="n")
     conn.attach_session_policy(p2p_u=pub, p2p_w=world,
-                              local_profile_factory=lambda: {}, decision_hook=None)
+                              local_profile_factory=lambda peer_id: {}, decision_hook=None)
     return conn, pub, world
 
 
@@ -409,7 +409,7 @@ def _real_established(conn, sm_attr, fp2p, peer_id):
     sm = getattr(conn, sm_attr)
     sess = Session(peer_id=peer_id, role=SessionRole.INITIATOR, p2p=fp2p,
                    p2p_name=sm.p2p_name, local_peer_id=sm.local_peer_id,
-                   local_node_id="n", local_profile_factory=lambda: {})
+                   local_node_id="n", local_profile_factory=lambda peer_id: {})
     sess._set_state(SessionState.ESTABLISHED, None)
     sm._set_active(peer_id, sess)
     return sess
@@ -527,7 +527,7 @@ def _queuing_conn():
     conn = NodeConn(max_connections=16, is_world_node=False, public_key=None, token=None,
                     local_node_id="n")
     conn.attach_session_policy(p2p_u=pub, p2p_w=world,
-                               local_profile_factory=lambda: {}, decision_hook=None)
+                               local_profile_factory=lambda peer_id: {}, decision_hook=None)
     return conn, world
 
 
@@ -617,7 +617,7 @@ def test_a_grant_lifts_the_quarantine_of_the_world_peer_its_host_attests(atteste
     async def _scenario():
         pub, world = _QueuingP2P("pub"), _QueuingP2P("world")
         conn = NodeConn(max_connections=16, is_world_node=False, public_key=None, token=None, local_node_id="n")
-        conn.attach_session_policy(p2p_u=pub, p2p_w=world, local_profile_factory=lambda: {}, decision_hook=None)
+        conn.attach_session_policy(p2p_u=pub, p2p_w=world, local_profile_factory=lambda peer_id: {}, decision_hook=None)
         carrier = _real_established(conn, "_sm_public", pub, HOST_PUBLIC)
         carrier.remote_p2p_peers = (HOST_PUBLIC, HOST_WORLD) if attested else (HOST_PUBLIC,)
         await conn._sm_world._coercive_cut(HOST_WORLD)

@@ -62,7 +62,7 @@ def _start(sess):
 
 
 def _mk(peer_id, role, p2p, local_peer_id, local_node_id="local-node",
-        local_profile_factory=lambda: {}, addresses=None,
+        local_profile_factory=lambda peer_id: {}, addresses=None,
         token_verifier=None, token_factory=None, remote_node_id_hint=None,
         dial_attempts=None, dial_budget_s=None):
     return Session(
@@ -119,7 +119,7 @@ def test_initiator_start_sends_hello(alice_conn, alice_p2p, alice_peer_id, bob_p
     park in HELLO_SENT awaiting HELLO_ACK."""
     alice_conn.connect_returns = (bob_peer_id, False)
     sess = _mk(bob_peer_id, SessionRole.INITIATOR, alice_conn, alice_peer_id,
-               local_profile_factory=lambda: {"x": 1},
+               local_profile_factory=lambda peer_id: {"x": 1},
                addresses=["/ip4/127.0.0.1/tcp/0/p2p/" + bob_peer_id])
     events = _start(sess)
     assert events == []
@@ -279,7 +279,7 @@ def test_initiator_completes_through_profile_decision(alice_conn, alice_p2p, ali
     """Drive the initiator from start through ESTABLISHED."""
     alice_conn.connect_returns = (bob_peer_id, False)
     sess = _mk(bob_peer_id, SessionRole.INITIATOR, alice_conn, alice_peer_id,
-               local_profile_factory=lambda: {"node_id": "alice-node", "k": "v"},
+               local_profile_factory=lambda peer_id: {"node_id": "alice-node", "k": "v"},
                addresses=["/ip4/127.0.0.1/tcp/0"])
     _start(sess)
     ack = SessMsg(SessMsg.KIND_HELLO_RESP, {
@@ -1243,7 +1243,7 @@ def test_resume_ack_nack_world_session_is_lost(alice_conn, alice_peer_id, bob_pe
     sess = Session(
         peer_id=bob_peer_id, role=SessionRole.INITIATOR, p2p=alice_conn,
         p2p_name=NodeConn.P2P_PUBLIC, local_peer_id=alice_peer_id,
-        local_node_id="ln", local_profile_factory=lambda: {}, is_world_join=True,
+        local_node_id="ln", local_profile_factory=lambda peer_id: {}, is_world_join=True,
     )
     sess._set_state(SessionState.RECONNECTING, 10.0)
     sess._reconnect_substep = "resume_sent"
@@ -1297,7 +1297,7 @@ def _reconnecting_initiator(alice_conn, alice_peer_id, bob_peer_id, reject_relay
     sess = Session(
         peer_id=bob_peer_id, role=SessionRole.INITIATOR, p2p=alice_conn,
         p2p_name=NodeConn.P2P_PUBLIC, local_peer_id=alice_peer_id,
-        local_node_id="local-node", local_profile_factory=lambda: {},
+        local_node_id="local-node", local_profile_factory=lambda peer_id: {},
         addresses=[_BOB_ADDR + bob_peer_id], reject_relay=reject_relay,
     )
     sess._set_state(SessionState.ESTABLISHED, None)
@@ -1936,7 +1936,7 @@ def test_hello_that_arrived_although_its_send_failed_ends_established(
 
     def _sm(conn, peer_id, node_id):
         return SessionManager(p2p=conn, p2p_name=NodeConn.P2P_PUBLIC, local_peer_id=peer_id,
-                              local_node_id=node_id, local_profile_factory=lambda: {"node_id": node_id})
+                              local_node_id=node_id, local_profile_factory=lambda peer_id: {"node_id": node_id})
 
     async def _runner():
         sm_a, sm_b = _sm(alice_conn, alice_peer_id, "alice"), _sm(bob_conn, bob_peer_id, "bob")
@@ -2017,7 +2017,7 @@ def _pair(alice_conn, bob_conn, alice_peer_id, bob_peer_id):
 
     def _sm(conn, peer_id, node_id):
         return SessionManager(p2p=conn, p2p_name=NodeConn.P2P_PUBLIC, local_peer_id=peer_id,
-                              local_node_id=node_id, local_profile_factory=lambda: {"node_id": node_id})
+                              local_node_id=node_id, local_profile_factory=lambda peer_id: {"node_id": node_id})
     alice_conn.connect_returns = (bob_peer_id, False)
     return _sm(alice_conn, alice_peer_id, "alice"), _sm(bob_conn, bob_peer_id, "bob")
 
@@ -2224,7 +2224,7 @@ def test_world_grant_arriving_before_decision_is_buffered(alice_conn, alice_peer
     sess = Session(
         peer_id=bob_peer_id, role=SessionRole.INITIATOR, p2p=alice_conn,
         p2p_name=NodeConn.P2P_PUBLIC, local_peer_id=alice_peer_id,
-        local_node_id="local-node", local_profile_factory=lambda: {},
+        local_node_id="local-node", local_profile_factory=lambda peer_id: {},
         addresses=["/ip4/127.0.0.1/tcp/0"], is_world_join=True,
     )
     _start(sess)
@@ -2262,7 +2262,7 @@ def test_world_grant_event_carries_verified_code_hash_claim(alice_conn, alice_pe
     sess = Session(
         peer_id=bob_peer_id, role=SessionRole.INITIATOR, p2p=alice_conn,
         p2p_name=NodeConn.P2P_PUBLIC, local_peer_id=alice_peer_id,
-        local_node_id="local-node", local_profile_factory=lambda: {},
+        local_node_id="local-node", local_profile_factory=lambda peer_id: {},
         addresses=["/ip4/127.0.0.1/tcp/0"], is_world_join=True,
         token_verifier=_verifier,
     )
@@ -2295,7 +2295,7 @@ def test_initiator_rejects_expired_world_grant(alice_conn, alice_peer_id, bob_pe
     sess = Session(
         peer_id=bob_peer_id, role=SessionRole.INITIATOR, p2p=alice_conn,
         p2p_name=NodeConn.P2P_PUBLIC, local_peer_id=alice_peer_id,
-        local_node_id="local-node", local_profile_factory=lambda: {},
+        local_node_id="local-node", local_profile_factory=lambda peer_id: {},
         addresses=["/ip4/127.0.0.1/tcp/0"], is_world_join=True,
     )
     _start(sess)
@@ -2406,7 +2406,7 @@ def test_session_manager_pushes_token_update_on_token_change(bob_conn, bob_p2p, 
     from unaiverse.networking.session import SessionManager
     tok = ["tok-1"]
     sm = SessionManager(p2p=bob_conn, p2p_name=NodeConn.P2P_PUBLIC, local_peer_id=alice_peer_id,
-                        local_node_id="alice", local_profile_factory=lambda: {},
+                        local_node_id="alice", local_profile_factory=lambda peer_id: {},
                         token_factory=lambda: tok[0])
     sess = sm._spawn_responder(bob_peer_id)
     sess._set_state(SessionState.ESTABLISHED, None)

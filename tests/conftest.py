@@ -249,7 +249,7 @@ def bidirectional_fakeconns(alice_conn, bob_conn):
 @pytest.fixture
 def profile_factory():
     """Returns a function that produces a deterministic small profile."""
-    def _f():
+    def _f(peer_id):
         return {"node_id": "fake-node-id", "version": "0.0-test"}
     return _f
 
@@ -267,7 +267,7 @@ def _make_session(role, p2p, p2p_name, local_peer_id, addresses=None,
         p2p_name=p2p_name,
         local_peer_id=local_peer_id,
         local_node_id="local-node-id",
-        local_profile_factory=lambda: {"node_id": "local-node-id"},
+        local_profile_factory=lambda peer_id: {"node_id": "local-node-id"},
         addresses=list(addresses or []),
         is_world_join=is_world_join,
     )

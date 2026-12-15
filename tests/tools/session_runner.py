@@ -133,7 +133,7 @@ def _build_node(identity_dir: str, port: int, listen_ip: str = "0.0.0.0",
         p2p_name=NodeConn.P2P_PUBLIC,
         local_peer_id=p2p.peer_id,
         local_node_id="runner-" + p2p.peer_id[-5:],
-        local_profile_factory=lambda: {"node_id": p2p.peer_id, "runner": True},
+        local_profile_factory=lambda peer_id: {"node_id": p2p.peer_id, "runner": True},
     )
     return p2p, sm
 

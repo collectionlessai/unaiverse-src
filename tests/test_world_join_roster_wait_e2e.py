@@ -132,7 +132,7 @@ class _Peer:
         self.conn = NodeConn(max_connections=32, is_world_node=False, public_key=root_public_key,
                              token="peer-token", local_node_id=node_id)
         self.conn.attach_session_policy(p2p_u=self.p2p_public, p2p_w=self.p2p_world,
-                                        local_profile_factory=lambda: profile,
+                                        local_profile_factory=lambda peer_id: profile,
                                         decision_hook=_accept, token_factory=lambda: token)
         net.add(self.p2p_public)
         net.add(self.p2p_world)

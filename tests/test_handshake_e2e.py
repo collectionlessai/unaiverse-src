@@ -56,7 +56,8 @@ def _make_sm(p2p, p2p_name, local_peer_id, node_id):
         p2p_name=p2p_name,
         local_peer_id=local_peer_id,
         local_node_id=node_id,
-        local_profile_factory=lambda: {"node_id": node_id, "ver": "test"},
+        # The profile names the peer it is offered to: the factory is asked once per Session
+        local_profile_factory=lambda peer_id: {"node_id": node_id, "ver": "test", "for": peer_id},
     )
 
 
@@ -93,13 +94,13 @@ def test_full_handshake_happy_path(bidirectional_fakeconns,
     assert alice_events_2[0].type == SessionEventType.ESTABLISHED
     assert alice_events_2[0].peer_id == bob_peer_id
 
-    # Both sides hold the other's profile.
+    # Both sides hold the other's profile, built for them.
     alice_sess = sm_alice.get_session(bob_peer_id)
     bob_sess   = sm_bob.get_session(alice_peer_id)
     assert alice_sess.state == SessionState.ESTABLISHED
     assert bob_sess.state == SessionState.ESTABLISHED
-    assert alice_sess.remote_profile == {"node_id": "bob-node", "ver": "test"}
-    assert bob_sess.remote_profile   == {"node_id": "alice-node", "ver": "test"}
+    assert alice_sess.remote_profile == {"node_id": "bob-node", "ver": "test", "for": alice_peer_id}
+    assert bob_sess.remote_profile   == {"node_id": "alice-node", "ver": "test", "for": bob_peer_id}
     # Same session_id on both ends.
     assert alice_sess.session_id == bob_sess.session_id
 

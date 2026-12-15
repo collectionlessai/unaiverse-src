@@ -77,6 +77,7 @@ def _node_shell(fail: bool = False) -> Node:
     node.agent = None
     node.hosted = _Hosted()
     node.send_alive = lambda alive: None
+    node.inspector_session_peers = set()
     return node
 
 

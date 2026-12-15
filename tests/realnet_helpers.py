@@ -22,7 +22,7 @@ def _profile_factory(node_id: str, world_peer_id: str | None = None):
     profile = {"node_id": node_id, "test": True}
     if world_peer_id is not None:
         profile["dynamic"] = {"private_peer_id": world_peer_id}
-    return lambda: profile
+    return lambda peer_id: profile
 
 
 def build_real_node(identity_dir: str, port: int = 0, listen_ip: str = "0.0.0.0",

@@ -35,7 +35,7 @@ def _make_sm(p2p, p2p_name, local_peer_id, profile_factory=None):
         p2p_name=p2p_name,
         local_peer_id=local_peer_id,
         local_node_id="local-node-id",
-        local_profile_factory=profile_factory or (lambda: {"node_id": "local"}),
+        local_profile_factory=profile_factory or (lambda peer_id: {"node_id": "local"}),
     )
 
 
@@ -43,7 +43,7 @@ def _mk_session(p2p, peer_id, local_peer_id, role=SessionRole.INITIATOR):
     return Session(
         peer_id=peer_id, role=role, p2p=p2p,
         p2p_name=NodeConn.P2P_PUBLIC, local_peer_id=local_peer_id,
-        local_node_id="alice", local_profile_factory=lambda: {},
+        local_node_id="alice", local_profile_factory=lambda peer_id: {},
     )
 
 
@@ -821,7 +821,7 @@ def test_session_manager_injects_token_capabilities_into_sessions(alice_p2p, ali
     factory = lambda: "tok-123"    # noqa: E731
     sm = SessionManager(
         p2p=alice_p2p, p2p_name=NodeConn.P2P_PUBLIC, local_peer_id=alice_peer_id,
-        local_node_id="alice", local_profile_factory=lambda: {},
+        local_node_id="alice", local_profile_factory=lambda peer_id: {},
         token_verifier=verifier, token_factory=factory,
     )
     initiator = sm.ensure(bob_peer_id, ["/ip4/127.0.0.1/tcp/0"])
@@ -833,7 +833,7 @@ def test_session_manager_injects_token_capabilities_into_sessions(alice_p2p, ali
 
     sm_bare = SessionManager(
         p2p=alice_p2p, p2p_name=NodeConn.P2P_PUBLIC, local_peer_id=alice_peer_id,
-        local_node_id="alice", local_profile_factory=lambda: {},
+        local_node_id="alice", local_profile_factory=lambda peer_id: {},
     )
     bare = sm_bare._spawn_responder(bob_peer_id)
     assert bare.token_verifier is None and bare.token_factory is None
