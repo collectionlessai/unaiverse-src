@@ -62,6 +62,12 @@ _ROSTER_WAIT_MAX_S = 30.0
 # The end of a world Session whose peer said it left: out of its world, or out of an engagement with us
 _DEPARTED_REASON = f"remote_goaway:{reason_name(WORLD_DISENGAGEMENT)}"
 
+# A host publishes its roster at least every PUBLISH_RENDEZVOUS_EVERY seconds. A roster after a longer silence comes
+# from a host that was not running (frozen) or not reaching us, which may not have heard a member leave: such a member
+# stays left out while listed, for as long as the host takes to find it gone (about 35 s) and to end its reconnect
+# window (90 s).
+_DEPARTED_HOLD_S = 130.0
+
 
 class HandoffCorrelation:
     """Ledger of an in-flight world-join handoff: the public carrier that yielded the
@@ -333,6 +339,11 @@ class NodeConn:
         # again, and until a newer roster comes nothing of ours asks to get in touch with them.
         self._is_world_node = is_world_node
         self._departed: dict[str, int] = {}
+
+        # Member: when the last roster came (a grant carries one), and the peers of _departed that a roster after a
+        # silence of the host still listed, with the end of their hold.
+        self._rendezvous_at = 0.0
+        self._departed_until: dict[str, float] = {}
 
         # Pre-admissions still waiting for their world-side redemption: peer_id →
         # monotonic deadline. Written by the grant-time pre-admission
@@ -1233,6 +1244,7 @@ class NodeConn:
             pass
         self._roster_wait_tag = int(grant_blob.get("rendezvous_tag", 0))
         self._roster_wait_until = time.monotonic() + _ROSTER_WAIT_MAX_S
+        self._rendezvous_at = time.monotonic()
         self._handoff.start(public_peer_id, world_peer_id)
 
         # The grant proves that the host is up and admits us: the world peer it names, when the host's verified token
@@ -1362,6 +1374,7 @@ class NodeConn:
             self._roster_wait_tag = None
             self._held_world_dials.clear()
             self._departed.clear()
+            self._departed_until.clear()
 
     def get_world_node_peer_id(self) -> str | None:
         """Returns the PRIVATE peer ID of the world node, i.e. the REMOTE world host we joined,
@@ -1698,7 +1711,7 @@ class NodeConn:
             peer_id: The peer ID to query.
 
         Returns:
-            A list of addresses for the peer, or None for a peer that left us and that no newer roster lists again.
+            A list of addresses for the peer, or None for a peer that left us and that no newer roster took back.
         """
         if peer_id in self._departed:
             return None
@@ -1708,7 +1721,7 @@ class NodeConn:
             return None
 
     def is_departed(self, peer_id: str) -> bool:
-        """True for a world peer that closed its Session with us saying it left, while no newer roster lists it.
+        """True for a world peer that closed its Session with us saying it left, until a newer roster takes it back.
 
         Args:
             peer_id: The peer ID to check.
@@ -1865,9 +1878,22 @@ class NodeConn:
                 self.rendezvous_tag = tag
                 rendezvous_peer_infos = rendezvous_state.get('peers', [])
 
-                # A newer roster says who the members are now: a peer that left us and is listed again is back
+                # A newer roster says who the members are now: a peer that left us and is listed again is back,
+                # unless the host was silent since the roster before and may not have heard it leave
+                now = time.monotonic()
+                host_was_silent = now - self._rendezvous_at > 2 * Custom.PUBLISH_RENDEZVOUS_EVERY
+                self._rendezvous_at = now
+                listed = {info.get('id') for info in rendezvous_peer_infos}
                 for peer_id in [p for p, mark_tag in self._departed.items() if mark_tag < tag]:
+                    if peer_id in listed and host_was_silent and peer_id not in self._departed_until:
+                        self._departed_until[peer_id] = now + _DEPARTED_HOLD_S
+                        log.misc(f"...{peer_id[-5:]}, which left us, is still listed by a roster that came after a "
+                                 f"silence of the host (tag: {tag}): left out while listed",
+                                 sub=self._sm_world.log_sub)
+                    if peer_id in listed and now < self._departed_until.get(peer_id, 0.0):
+                        continue
                     del self._departed[peer_id]
+                    self._departed_until.pop(peer_id, None)
                     log.misc(f"...{peer_id[-5:]}, which left us, may be asked to get in touch again: a roster "
                              f"newer than its leave came (tag: {tag})", sub=self._sm_world.log_sub)
 
@@ -2173,6 +2199,7 @@ class NodeConn:
             if ev.p2p_name != NodeConn.P2P_WORLD:
                 continue
             if ev.type == SessionEventType.ESTABLISHED and self._departed.pop(ev.peer_id, None) is not None:
+                self._departed_until.pop(ev.peer_id, None)
                 log.misc(f"...{ev.peer_id[-5:]}, which left us, is in touch again", sub=self._sm_world.log_sub)
             elif (ev.type == SessionEventType.CLOSED and ev.data.get("reason") == _DEPARTED_REASON and
                   not self._is_world_node and ev.peer_id != self.get_world_node_peer_id()):

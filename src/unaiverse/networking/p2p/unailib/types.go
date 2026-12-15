@@ -451,6 +451,9 @@ type NodeInstance struct {
 	// Stream State
 	streamsMutex          sync.Mutex
 	persistentChatStreams map[peer.ID]*persistentStream
+	// The connection each peer sent its last Session frame on, or a better one opened since
+	// (peer.ID → network.Conn), where the Session frames to it go (see newSessionStream).
+	sessionConns sync.Map
 
 	// Disconnection Grace Period State
 	disconnectionMutex  sync.Mutex

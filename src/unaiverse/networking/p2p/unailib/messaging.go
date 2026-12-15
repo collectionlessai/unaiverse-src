@@ -646,6 +646,7 @@ func handleSessionStream(ni *NodeInstance, s network.Stream, protocolID string) 
 		return
 	}
 	logger.Infof("[GO] 📨 Instance %d: Session %s from %s (%d bytes)\n", ni.instanceIndex, protocolID, senderPeerID, payloadLen)
+	ni.sessionConns.Store(senderPeerID, s.Conn())
 
 	// Use the protocol ID as the channel key so messages are queued per-protocol.
 	// Python's connpool decoder treats any channel matching a session protocol ID
