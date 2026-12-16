@@ -278,6 +278,15 @@ def test_commands_are_answered_in_the_next_status(harness_clock):
         await node.inspector.send_status()
         assert sent[-1]["acks"][0]["ok"] is False and "Nothing to save" in sent[-1]["acks"][0]["error"]
 
+        # A path that cannot be written: the answer carries the error and the command does not raise
+        def _save_fails(where):
+            raise OSError("Read-only file system")
+        agent.save = _save_fails
+        await node.inspector.handle_command("save", "/read-only", "c5")
+        await node.inspector.send_status()
+        assert sent[-1]["acks"][0]["ok"] is False
+        assert sent[-1]["acks"][0]["error"] == "Could not save: Read-only file system"
+
     asyncio.run(_scenario())
 
 

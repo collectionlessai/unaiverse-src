@@ -153,8 +153,14 @@ class Inspector:
                 log.user("Inspector asked to save")
                 if arg is None:
                     error = "Missing inspector arguments!"
-                elif not node.hosted.save(arg):
-                    error = "Nothing to save: the processor of this agent is not a PyTorch module"
+                else:
+
+                    # A path that cannot be written raises: the answer says why and the node goes on running
+                    try:
+                        if not node.hosted.save(arg):
+                            error = "Nothing to save: the processor of this agent is not a PyTorch module"
+                    except Exception as e:
+                        error = f"Could not save: {e}"
             else:
                 error = f"Unknown inspector command: {cmd}"
 
