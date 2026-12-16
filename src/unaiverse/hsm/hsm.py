@@ -24,6 +24,7 @@ from collections.abc import Callable
 from unaiverse.hsm.state import State
 from unaiverse.utils.logger import log
 from unaiverse.hsm.action import Action
+from unaiverse.utils.inspector_events import inspector_events
 from unaiverse.interaction import Interaction, CompletionReason
 try:
     from importlib.resources.abc import Traversable   # noqa: Python 3.11+
@@ -115,14 +116,28 @@ class HybridStateMachine:
             self.welcome_msg = None
             self.welcome_msg_with_wildcards = None
 
-    def to_dict(self) -> dict:
+    def to_dict(self, with_ids: bool = False) -> dict:
         """Serializes the state machine's current configuration into a dictionary. This includes its states,
         transitions, roles, and the current action being executed. It is useful for saving the state of the machine or
         for logging its status in a structured format.
 
+        Args:
+            with_ids: If True, the action of every edge also carries its id (the inspector needs it to tell apart two
+                edges with the same action). The saved files keep the default False.
+
         Returns:
             A dictionary representation of the state machine's properties.
         """
+
+        # An "all" teleport below stands for one teleport per source state: the inspector gets all their ids
+        all_teleport_ids = {}
+
+        def edge(act: Action, to_state: str) -> dict:
+            """One edge of the machine, with the id of its action when asked (the list of ids for an "all" one)."""
+            on = act.to_dict()
+            if with_ids:
+                on["id"] = all_teleport_ids.get(act, act.id)
+            return {"on": on, "goto": to_state}
 
         # Inverting the organization of the transition matrix, and considering teleport actions only
         teleport_inv_transitions = {}
@@ -182,6 +197,7 @@ class HybridStateMachine:
                         if dest not in teleport_transitions[Custom.ALL_STATES_NAME]:
                             teleport_transitions[Custom.ALL_STATES_NAME][dest] = []
                         teleport_transitions[Custom.ALL_STATES_NAME][dest].append(tel)  # Append a single one
+                        all_teleport_ids[tel] = [_tel.id for _, _tel in _found_teleports]
                     else:
                         for _src, _tel in _found_teleports:
                             if _src not in teleport_transitions:
@@ -210,20 +226,14 @@ class HybridStateMachine:
                 state.name: state.to_dict() for state in self.__id_to_state
             },
             'transitions': {
-                from_state: [{
-                    "on": act.to_dict(),
-                    "goto": to_state
-                } for to_state, action_list in to_states.items()
-                    for act in action_list if not act.is_teleport()
-                ] for from_state, to_states in self.transitions.items() if len(to_states) > 0
+                from_state: [edge(act, to_state) for to_state, action_list in to_states.items()
+                             for act in action_list if not act.is_teleport()
+                             ] for from_state, to_states in self.transitions.items() if len(to_states) > 0
             },
             'teleports': {
-                from_state: [{
-                    "on": act.to_dict(),
-                    "goto": to_state
-                } for to_state, action_list in to_states.items()
-                    for act in action_list
-                ] for from_state, to_states in teleport_transitions.items() if len(to_states) > 0
+                from_state: [edge(act, to_state) for to_state, action_list in to_states.items()
+                             for act in action_list
+                             ] for from_state, to_states in teleport_transitions.items() if len(to_states) > 0
             }
         }
 
@@ -524,6 +534,28 @@ class HybridStateMachine:
             A string with the action's name, or `None` if no actions were executed before.
         """
         return self.__last_completed_action.name if self.__last_completed_action is not None else None
+
+    def get_status(self) -> dict:
+        """Tells where the machine is: the state, and the action that runs with the state it goes to.
+
+        Two edges may run an action with the same name, so the action is given by its id too. The id is the position of
+        the action in this machine: it changes when the machine is edited, and it is not for comparing two machines.
+
+        Returns:
+            The dict {state, action, name, to, step}: action is the id of an edge of to_dict(with_ids=True) and name is
+            the name of that action. When no action runs, action, name and to are None and step is -1.
+        """
+
+        # While an action runs the machine sits in the limbo state, which is the state the action leaves from
+        state = self.get_state_name(consider_limbo=True)
+        action = self.get_action()
+        to = None
+        if action is not None and state is not None:
+            for to_state, actions in self.transitions[state].items():
+                if any(a is action for a in actions):
+                    to = to_state
+        return {'state': state, 'action': action.id if action is not None else None, 'name': self.get_action_name(),
+                'to': to, 'step': self.get_action_step_idx()}
 
     def reset_state(self) -> None:
         """Resets the state machine to its initial state. This clears the current action, the previous state, and
@@ -1070,6 +1102,8 @@ class HybridStateMachine:
                     _interaction = self.__action.system_interaction
 
                 _interaction.reset_state()  # Resetting
+                inspector_events.add_action("action_start", self, self.__action, state=self.limbo_state,
+                                            to=to_state_list[_idx], requester=_interaction.requester)
                 assert self.__cur_feasible_actions_status is not None
                 self.__cur_feasible_actions_status['selected_idx'] = _idx
                 self.__cur_feasible_actions_status['selected_interaction'] = _interaction
@@ -1125,12 +1159,14 @@ class HybridStateMachine:
 
                 # Update status
                 self.__state_changed = self.state != self.prev_state  # Checking if we are on a self-loop or not
+                inspector_events.add_action("action_end", self, action, outcome="done")
                 self.__last_completed_action = self.__action  # This will be set also if the state does not change
 
                 # If we moved to another state
                 # (this is not true anymore: "clearing all the pending annotations for the next possible actions")
                 if self.__state_changed:
                     log.statem(f">>> MOVING TO STATE: {self.state}", state=self.get_state_name())
+                    inspector_events.add_action("transition", self, action, state=self.prev_state, to=self.state)
                     # for to_state, action_list in self.transitions[self.state].items():
                     #    for i, act in enumerate(action_list):
                     #        act.clear_requests()
@@ -1158,6 +1194,8 @@ class HybridStateMachine:
                 return 1  # Transition not-done: no need to check other actions, the current one will be run again
 
             elif status == 2:  # Move to the next action (or to the next request of the same action)
+                inspector_events.add_action("action_end", self, action,
+                                            outcome="filtered" if skip_action_due_to_filter else "failed")
 
                 # Clearing request
                 assert self.__action is not None

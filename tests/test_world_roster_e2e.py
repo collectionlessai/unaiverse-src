@@ -859,7 +859,7 @@ def test_a_member_comes_back_to_a_host_that_shut_down(stepped_clock, root_keys):
         host = _Host(public_pem)
 
         async def shut_down(peer_id):
-            await host.node._Node__purge(peer_id, reason=host.node._shutdown_reason_for(peer_id))
+            await host.node.purge(peer_id, reason=host.node._shutdown_reason_for(peer_id))
         reason, armed = await _member_takes(host, _Joiner("agent", host, private_pem), shut_down)
         assert (reason, armed) == ("remote_goaway:GRACEFUL_SHUTDOWN", True)
 
@@ -876,7 +876,7 @@ def test_a_member_sent_away_by_a_running_host_stays_out(stepped_clock, root_keys
 
         async def send_away(peer_id):
             if goodbye == "kick":
-                await host.node._Node__purge(peer_id, reason=WORLD_DISENGAGEMENT)
+                await host.node.purge(peer_id, reason=WORLD_DISENGAGEMENT)
             else:
                 await host.node.leave(peer_id)
         reason, armed = await _member_takes(host, _Joiner("agent", host, private_pem), send_away)

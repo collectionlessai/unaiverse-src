@@ -27,6 +27,7 @@ STYLED_FILES = [
     "interaction.py",
     "modules/utils.py",
     "networking/node/connpool.py",
+    "networking/node/inspector.py",
     "networking/node/node.py",
     "networking/p2p/messages.py",
     "networking/p2p/p2p.py",
@@ -34,6 +35,7 @@ STYLED_FILES = [
     "networking/session/sess_msg.py",
     "networking/session/session.py",
     "networking/session/session_manager.py",
+    "utils/inspector_events.py",
 ]
 
 

@@ -647,6 +647,20 @@ def test_pong_ok_clears_failures(alice_conn, alice_peer_id, bob_peer_id):
     assert sess.state == SessionState.ESTABLISHED
 
 
+def test_pong_ok_keeps_the_round_trip_for_the_inspector(alice_conn, alice_peer_id, bob_peer_id):
+    """The round trip of the answered ping is the time since the PING left (_last_ping_at)."""
+    sess = _mk(bob_peer_id, SessionRole.INITIATOR, alice_conn, alice_peer_id)
+    sess._set_state(SessionState.ESTABLISHED, None)
+    sess.session_id = b"\x02" * 16
+    assert sess.rtt_ms is None
+    sess._ping_in_flight = True
+    sess._ping_nonce = b"nonce-123"
+    sess._last_ping_at = time.monotonic() - 0.05
+    pong = SessMsg(SessMsg.KIND_PONG, {"session_id": sess.session_id, "nonce": b"nonce-123", "ok": True})
+    _run(sess.process_inbound(SESSION_CONTROL_PROTOCOL, pong))
+    assert 50. <= sess.rtt_ms < 5000.
+
+
 def test_pong_not_ok_starts_reconnect(alice_conn, alice_peer_id, bob_peer_id):
     """A PONG ok=false (peer holds no Session) is a hard liveness failure → RECONNECTING."""
     sess = _mk(bob_peer_id, SessionRole.INITIATOR, alice_conn, alice_peer_id)

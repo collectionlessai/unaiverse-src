@@ -201,7 +201,7 @@ def test_dataprops_to_dict_keys_are_stable():
     assert set(dp.to_dict().keys()) == {
         "name", "group", "data_type", "data_desc",
         "tensor_shape", "tensor_dtype", "tensor_labels",
-        "delta", "pubsub", "public",
+        "delta", "pubsub", "public", "view",
     }
 
 
@@ -401,3 +401,17 @@ def test_file_like_object_with_its_bytes_is_still_accepted():
     assert props.check_and_postprocess(data) is data
     with pytest.raises(ValueError):
         props.check_and_postprocess(_NoMime())
+
+
+def test_view_travels_in_the_dict_and_an_old_dict_has_none():
+    props = DataProps(name="speech", data_type="file", view="audio")
+    d = props.to_dict()
+    assert d["view"] == "audio"
+    assert DataProps.from_dict(d).view == "audio"
+    assert props.clone().view == "audio"
+
+    # A node before python v0.2.3 sends no view
+    del d["view"]
+    assert DataProps.from_dict(d).view is None
+    with pytest.raises(AssertionError):
+        DataProps(data_type="text", view="video")

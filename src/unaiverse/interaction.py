@@ -25,6 +25,7 @@ from unaiverse.utils.logger import log
 from unaiverse.streams.dataprops import DataProps
 from unaiverse.custom import Custom, GenException
 from unaiverse.streams.streamproxy import StreamProxy
+from unaiverse.utils.inspector_events import inspector_events
 from unaiverse.streams.streams import Stream, BufferedStream, serialize_payload, deserialize_payload
 
 # This import ONLY happens during IDE/Type inspection
@@ -1538,6 +1539,7 @@ class InteractionManager:
             interaction.mark_completed(reason, dest_state=dest_state, target=target)
             interaction.clear_from_action()  # We do not remove it from streams yet - it might be needed for sending
             if interaction.completed:
+                inspector_events.add_interaction_end(interaction, reason)
                 if self.sent.get(interaction.uuid) is interaction:
                     self.sent_recently_completed.add(interaction)
                     del self.sent[interaction.uuid]

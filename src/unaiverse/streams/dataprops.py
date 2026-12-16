@@ -252,6 +252,10 @@ class DataProps:
     """
     VALID_DATA_TYPES = ('tensor', 'img', 'text', 'file', 'all')
 
+    # How the inspector draws the samples of a stream, when the processor that produces it knows (a file of audio, a
+    # tensor of class probabilities): without it the inspector guesses from data_type and the labels
+    VALID_VIEWS = ('text', 'markdown', 'image', 'audio', 'classes', 'boxes', 'series', 'tensor')
+
     def __init__(self,
                  name: str = "unk",
                  group: str = "none",
@@ -267,7 +271,8 @@ class DataProps:
                  proc_to_stream_transforms: Callable[..., Any] | PreTrainedTokenizerBase | str | list | None = None,
                  delta: float = -1,
                  pubsub: bool = False,
-                 public: bool = False):
+                 public: bool = False,
+                 view: str | None = None):
         """Initializes a DataProps instance.
 
         Args:
@@ -295,6 +300,7 @@ class DataProps:
             delta (float): Time interval between consecutive data samples (<= 0 for real-time data).
             pubsub (bool): If the stream is supposed to be sent to/received from a Pub/Sub topic.
             public (bool): If the stream is supposed to be accessed through the public net or through the private one.
+            view (str or None): How the inspector draws the samples, one of VALID_VIEWS (None to let it guess).
 
         Returns:
             None
@@ -302,6 +308,7 @@ class DataProps:
 
         # Checking data type
         assert data_type in DataProps.VALID_DATA_TYPES, "Invalid data type"
+        assert view is None or view in DataProps.VALID_VIEWS, "Invalid view"
         assert isinstance(data_desc, str), "Invalid data description"
 
         # Checking transformations
@@ -467,6 +474,7 @@ class DataProps:
         self.delta = delta
         self.pubsub = pubsub
         self.public = public
+        self.view = view
 
     def to_dict(self) -> dict:
         """Serializes the `DataProps` object into a dictionary, making it suitable for transmission or storage.
@@ -485,7 +493,8 @@ class DataProps:
             'tensor_labels': self.tensor_labels.to_dict() if self.tensor_labels is not None else None,
             'delta': self.delta,
             'pubsub': self.pubsub,
-            'public': self.public
+            'public': self.public,
+            'view': self.view
         }
 
     @staticmethod
@@ -509,7 +518,8 @@ class DataProps:
                          tensor_labeling_rule=d_labels['labeling_rule'] if d_labels is not None else "max",
                          delta=d_props['delta'],
                          pubsub=d_props['pubsub'],
-                         public=d_props['public'])
+                         public=d_props['public'],
+                         view=d_props.get('view'))  # A node before python v0.2.3 sends no view
 
     def clone(self) -> 'DataProps':
         """Creates and returns a deep copy of the `DataProps` instance.
@@ -532,7 +542,8 @@ class DataProps:
                          proc_to_stream_transforms=self.__original_proc_to_stream_transforms,
                          delta=self.delta,
                          pubsub=self.pubsub,
-                         public=self.public)
+                         public=self.public,
+                         view=self.view)
 
     def get_name(self) -> str:
         """Retrieves the name of the data stream.

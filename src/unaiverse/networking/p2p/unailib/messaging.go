@@ -423,6 +423,23 @@ func bestConnRank(ni *NodeInstance, pid peer.ID) int {
 	return best
 }
 
+// isRelayed reports whether the messages with the peer pass through another machine: a relay
+// of libp2p or, on a DataChannel, a TURN server.
+func isRelayed(ni *NodeInstance, pid peer.ID) bool {
+	rank := bestConnRank(ni, pid)
+	if rank == connRankDirect {
+		return false
+	}
+	// The messages prefer a DataChannel to a relayed connection.
+	if trustsWebRTCDataChannel(ni, pid) {
+		ni.webrtcMutex.RLock()
+		channel := ni.webrtcConnections[pid]
+		ni.webrtcMutex.RUnlock()
+		return channel != nil && strings.HasPrefix(webRTCPath(channel.pc), "turn")
+	}
+	return rank != -1
+}
+
 // sendOnChatStream sends one chat frame to the peer on its persistent stream. It opens the
 // stream when there is none, and moves it first when a better connection to the peer than
 // the one it sits on has appeared. The text it returns is the one of the reply to the

@@ -589,7 +589,7 @@ class NodeConn:
     async def drop_peer(self, peer_id: str, reason: int | None = None,
                         settled: bool = False) -> list:
         """Voluntary per-peer teardown, the single teardown verb the hosted entity
-        drives through (Node.__purge): ``sm.drop`` on the owning instance + the pool
+        drives through (Node.purge): ``sm.drop`` on the owning instance + the pool
         eviction. What happens to the Session and the transport is the manager's
         state dispatch (see SessionManager.drop): a live established Session with a
         reason is GOAWAY-closed only, and the transport falls with the deferred
@@ -1789,6 +1789,32 @@ class NodeConn:
             return len(self.role_to_peer_ids[role])
         else:
             return 0
+
+    def get_rtt_ms(self, peer_id: str) -> float | None:
+        """Gets the round trip of the last ping that the Session of a peer got answered.
+
+        Args:
+            peer_id: The peer ID to query.
+
+        Returns:
+            The round trip in milliseconds, or None without a Session or before the first answer.
+        """
+        sm = self._sm_of(peer_id)
+        session = sm.get_session(peer_id) if sm is not None else None
+        return session.rtt_ms if session is not None else None
+
+    def get_relayed_peers(self) -> set[str]:
+        """Gets the connected peers whose messages pass through a relay or a TURN server now.
+
+        Returns:
+            The peer IDs, of both instances.
+        """
+        relayed = set()
+        for sm in (self._sm_public, self._sm_world):
+            for info in sm.connected_peers_info() or []:
+                if info.get('relayed'):
+                    relayed.add(info['id'])
+        return relayed
 
     def get_all_connected_peer_infos(self, pool_names: list[str] | set[str]) -> list[dict]:
         """Retrieves a list of all peer info dictionaries for the specified pools.
