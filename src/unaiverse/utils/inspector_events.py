@@ -61,6 +61,9 @@ class InspectorEvents:
         self.failure_reason = None
         self.forget_runs()
 
+        # The channels that the owner asked for (the command "log" of the inspector), besides the always-on ones
+        self.extra_channels = frozenset()
+
     def forget_runs(self) -> None:
         """Forgets the runs of failures, which the next entry that is not about an action would end anyway."""
         self.starts = {}  # Machine name -> the fields of its last action_start
@@ -278,7 +281,7 @@ class InspectorEvents:
             channel: The name of the channel.
             record: The record of the logger.
         """
-        if Ch(channel) in ALWAYS_ON_CHANNELS:
+        if Ch(channel) in ALWAYS_ON_CHANNELS or Ch(channel) in self.extra_channels:
             self.add("log", ch=channel, msg=str(record['msg']))
 
     def take(self) -> list[dict]:
