@@ -281,8 +281,15 @@ class InspectorEvents:
             channel: The name of the channel.
             record: The record of the logger.
         """
-        if Ch(channel) in ALWAYS_ON_CHANNELS or Ch(channel) in self.extra_channels:
+        if Ch(channel) in ALWAYS_ON_CHANNELS:
             self.add("log", ch=channel, msg=str(record['msg']))
+        elif Ch(channel) in self.extra_channels:
+
+            # Unlike the lines above, these do not end the runs of failures: a channel that logs at each tick would
+            # otherwise turn the collapsed failures of an idle agent into one entry per attempt
+            with self.lock:
+                if self.recording:
+                    self.append("log", {'ch': channel, 'msg': str(record['msg'])})
 
     def take(self) -> list[dict]:
         """Takes the oldest entries that the next status carries, at most MAX_PER_STATUS.
