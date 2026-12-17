@@ -371,6 +371,7 @@ type NodeConfig struct {
 		Isolated    bool `json:"isolated"`     // only allows connections with friendly peers
 		ForcePublic bool `json:"force_public"` // Replaces knowsIsPublic
 		FloodSub    bool `json:"flood_sub"`    // whether to use floodsub instead of gossipsub
+		OnlyWSS     bool `json:"only_wss"`     // only the WebSocket transport (for networks that cut the others)
 	} `json:"network"`
 
 	// Reachability probing (AutoNAT dial-back servers). ProbePeers is the list of

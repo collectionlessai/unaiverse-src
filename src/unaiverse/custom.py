@@ -89,6 +89,7 @@ class Custom:
     ENV_IS_PUBLIC = os.getenv("NODE_IS_PUBLIC", "0") == "1"
     ENV_IS_PUBLIC_RELAY = os.getenv("NODE_IS_PUBLIC_RELAY", "0") == "1"
     ENV_USE_TLS = os.getenv("NODE_USE_TLS", "0") == "1"
+    ENV_ONLY_WSS = os.getenv("NODE_ONLY_WSS", "0") == "1"  # Reach the other nodes only on secure WebSocket
     ENV_START_PORT = int(os.getenv("NODE_STARTING_PORT", "0"))
     ENV_DOMAIN = os.getenv("DOMAIN", None)
     ENV_CERT_PATH = os.getenv("TLS_CERT_PATH", None)

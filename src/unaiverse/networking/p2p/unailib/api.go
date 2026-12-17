@@ -405,11 +405,6 @@ func CreateNode(
 		libp2p.ListenAddrs(listenAddrs...),
 		libp2p.DefaultSecurity,
 		libp2p.DefaultMuxers,
-		libp2p.Transport(tcp.NewTCPTransport),
-		libp2p.ShareTCPListener(),
-		libp2p.Transport(quic.NewTransport),
-		libp2p.Transport(webtransport.New),
-		libp2p.Transport(webrtc.New),
 		libp2p.ResourceManager(rm),
 		libp2p.UserAgent(UnaiverseIdentifyAgent),
 		libp2p.NATPortMap(),
@@ -418,6 +413,19 @@ func CreateNode(
 		// verdict; v2 adds per-address confirmation and the event p2p-forge can use as
 		// an alternative trigger. Public nodes also serve v2 dial-backs to the network.
 		libp2p.EnableAutoNATv2(),
+	}
+
+	// With OnlyWSS the node has no other transport than the WebSocket one added below. Dialing only the secure
+	// WebSocket addresses would not be enough: libp2p learns the others of a peer once connected, and prefers them
+	// when it dials again.
+	if !cfg.Network.OnlyWSS {
+		options = append(options,
+			libp2p.Transport(tcp.NewTCPTransport),
+			libp2p.ShareTCPListener(),
+			libp2p.Transport(quic.NewTransport),
+			libp2p.Transport(webtransport.New),
+			libp2p.Transport(webrtc.New),
+		)
 	}
 
 	// Add WebSocket transport, with or without TLS based on cert availability

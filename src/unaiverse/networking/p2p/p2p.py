@@ -20,6 +20,7 @@ import threading
 from unaiverse.custom import Custom
 from .lib_types import TypeInterface
 from typing import Any, TYPE_CHECKING
+from unaiverse.utils.logger import log
 from unaiverse.networking.p2p.messages import Msg
 from unaiverse.networking.p2p import files as p2p_files
 from unaiverse.networking.session.sess_msg import SessMsg, SESSION_PROTOCOL_IDS, SessionInbound, CAP_FILE_STREAM
@@ -384,6 +385,7 @@ class P2P:
                 "isolated": is_isolated,
                 "force_public": knows_is_public,
                 "flood_sub": flood_sub,
+                "only_wss": Custom.ENV_ONLY_WSS,
             },
             "reachability": {
                 "probe_peers": probe_peers,
@@ -1031,15 +1033,15 @@ class P2P:
         budget (its dialer already ranks transports; the first success wins), so
         there is no second sequential pass and the worst case is one dial timeout.
         Returns (peer_id, through_relay) (async)."""
-        force: str | None = None
-
-        # force: str | None = '/tcp'
-        if force is not None:
-            _addresses = [a for a in addresses if force in a]
-            addresses.clear()
-            for a in _addresses:
-                addresses.append(a)
         addresses = [a for a in addresses if "127.0.0.1" not in a]
+
+        # Some firewalls let a plain connection open and then drop it in silence, but leave the secure WebSocket alone
+        if Custom.ENV_ONLY_WSS:
+            addresses = [a for a in addresses if "/tls/ws" in a]
+            if len(addresses) == 0:
+                log.error("Connection failed! (the peer has no secure WebSocket address and NODE_ONLY_WSS=1 allows "
+                          "nothing else)")
+                return None, False
         if len(addresses) == 0:
             logger.error("Connection failed! (not even tried, no usable addresses)")
             return None, False
