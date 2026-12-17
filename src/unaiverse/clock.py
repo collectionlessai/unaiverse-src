@@ -222,6 +222,16 @@ class _Clock:
             self.__add_timestamp(self.get_time())
             return True
 
+    def time_to_next_cycle(self) -> float:
+        """Get how long to wait before next_cycle() can move on.
+
+        Returns:
+            float: The seconds that are left (zero if it can move on now).
+        """
+        if self.min_delta <= 0 or len(self.__timestamps) == 0:
+            return 0.
+        return max(0., self.min_delta - (self.get_time() - self.__timestamps[-1]))
+
     @staticmethod
     def _search(_list, _target, _last_pos):
         """Search for a target value in the list of timestamps and return the index of the corresponding cycle.

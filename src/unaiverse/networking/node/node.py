@@ -1862,13 +1862,14 @@ class Node:
                         await _network_periodic()
 
                         # A busy node sleeps at most one cycle of its own clock, so that a message is read as soon as
-                        # the single loop would have read it; an idle one sleeps longer
-                        idle = (self.conn.passed_time_since_last_communication() >= Custom.SLOW_DOWN_CLOCK_AFTER and
-                                self.hosted.im.count_interactions() == 0 and not self.conn.requires_fast_clock())
+                        # the single loop would have read it. A quiet one sleeps longer, also with open Sessions: each
+                        # has a keep-alive every few seconds, and waiting for a longer silence would never end
+                        quiet = (self.conn.passed_time_since_last_communication() >= Custom.NETWORK_QUIET_AFTER and
+                                 self.hosted.im.count_interactions() == 0)
                         busy_sleep = Custom.NETWORK_LOOP_INTERVAL
                         if self._clock_delta is not None and self._clock_delta > 0.:
                             busy_sleep = min(busy_sleep, self._clock_delta)
-                        await asyncio.sleep(Custom.NETWORK_LOOP_INTERVAL_IDLE if idle else busy_sleep)
+                        await asyncio.sleep(Custom.NETWORK_LOOP_INTERVAL_IDLE if quiet else busy_sleep)
 
                 async def _tick_loop() -> None:
                     """The tick task: one HSM tick per clock cycle, under the agent lock (async)."""
@@ -1880,7 +1881,7 @@ class Node:
                         # Check inspector: its pause holds the ticks (the network keeps running)
                         await self._hold_ticks_while_paused_by_inspector()
                         while not clock.next_cycle():
-                            await asyncio.sleep(0.001)  # Seconds (lowest possible granularity level)
+                            await asyncio.sleep(max(clock.time_to_next_cycle(), 0.001))  # Checking every ms costs CPU
                         log.misc(f"=== Starting clock cycle {clock.get_cycle()} ===")
                         async with self._agent_lock:
                             self._agent_lock_owner = me

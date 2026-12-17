@@ -225,13 +225,16 @@ class _FakeIM:
         return True
 
 
-def _run_busy_node(action_s: float, max_time: float, interaction_at: float | None = None) -> tuple:
+def _run_busy_node(action_s: float, max_time: float, interaction_at: float | None = None, silent_for: float = 0.,
+                   open_session: bool = False) -> tuple:
     """Runs a shell node with two tasks for max_time seconds, its behave() awaiting action_s each time.
 
     Args:
         action_s: Seconds of each behave().
         max_time: The time budget of the run.
         interaction_at: Seconds after the start at which an INTERACTION from a known peer arrives (default: None).
+        silent_for: The seconds since the last communication that the connection pool tells.
+        open_session: True when a Session is open.
 
     Returns:
         The hosted agent, the times of the network passes, the start time, the cycles counted.
@@ -246,8 +249,8 @@ def _run_busy_node(action_s: float, max_time: float, interaction_at: float | Non
     node.get_world_addresses = lambda: [f"/ip4/10.0.0.1/tcp/4002/p2p/{NODE_PEER}-w"]
     node.get_public_peer_id = lambda: NODE_PEER
     node.get_world_peer_id = lambda: NODE_PEER + "-w"
-    conn.passed_time_since_last_communication = lambda: 0.
-    conn.requires_fast_clock = lambda: False
+    conn.passed_time_since_last_communication = lambda: silent_for
+    conn.requires_fast_clock = lambda: open_session
     passes = []
     start = time.monotonic()
     real_get_messages = conn.get_messages
@@ -289,6 +292,14 @@ def test_network_keeps_running_during_a_long_action() -> None:
     gaps = [b - a for a, b in zip(during, during[1:])]
     assert max(gaps) < 1.0, f"the network waited {max(gaps):.2f}s during the action"
     assert cycles <= len(hosted.behaves) + 1, (cycles, len(hosted.behaves))
+
+
+def test_network_passes_slow_down_on_a_quiet_network_with_an_open_session() -> None:
+    """An open Session in silence does not keep the fast pace: its keep-alive would never let the node rest."""
+    _, busy, _, _ = _run_busy_node(action_s=0.1, max_time=2.0, silent_for=0., open_session=True)
+    _, quiet, _, _ = _run_busy_node(action_s=0.1, max_time=2.0, silent_for=1., open_session=True)
+    assert len(quiet) <= 21, f"{len(quiet)} network passes in 2 s on a quiet network"
+    assert len(busy) > 2 * len(quiet), (len(busy), len(quiet))
 
 
 def test_an_interaction_during_an_action_is_injected_after_it() -> None:

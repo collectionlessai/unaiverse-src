@@ -133,6 +133,20 @@ def test_min_delta_blocks_second_immediate_advance():
     assert c.get_cycle() == 0
 
 
+def test_time_to_next_cycle_is_what_next_cycle_still_waits_for():
+    c = _manual_clock(min_delta=0.04)
+    assert c.time_to_next_cycle() == 0.0  # No cycle yet: nothing to wait for
+    c.next_cycle()
+    c.advance(0.01)
+    assert c.time_to_next_cycle() == pytest.approx(0.03, abs=1e-6)
+    c.advance(0.031)
+    assert c.time_to_next_cycle() == 0.0
+    assert c.next_cycle() is True
+
+    # Real-time cycles never wait
+    assert _manual_clock().time_to_next_cycle() == 0.0
+
+
 def test_real_time_next_cycle_without_advance_raises():
     """SUSPECTED BUG (clock.py:222): in real-time mode (min_delta <= 0) next_cycle does no
     gating, so two advances at the very same instant record a duplicate timestamp and

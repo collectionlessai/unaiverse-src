@@ -27,7 +27,8 @@ class Custom:
     # Pace of the network task of a running node (session pump, messages, connections), independent of the HSM clock:
     # both well under the 10 s PING RTT window of the Session keep-alive
     NETWORK_LOOP_INTERVAL = 0.01  # Seconds between two network passes (at most one clock cycle) when not idle
-    NETWORK_LOOP_INTERVAL_IDLE = 0.1  # Seconds between two network passes when the node is idle
+    NETWORK_LOOP_INTERVAL_IDLE = 0.1  # Seconds between two network passes when the network is quiet
+    NETWORK_QUIET_AFTER = 0.25  # Seconds without anything sent or received (keep-alive included): the network is quiet
 
     # Messages for the hosted entity (interactions, statuses, roles, ...) read while a tick runs wait for its end; when
     # these bounds are reached a new interaction is rejected (its sender is told), any other message is dropped
