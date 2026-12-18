@@ -1034,14 +1034,6 @@ class P2P:
         there is no second sequential pass and the worst case is one dial timeout.
         Returns (peer_id, through_relay) (async)."""
         addresses = [a for a in addresses if "127.0.0.1" not in a]
-
-        # Some firewalls let a plain connection open and then drop it in silence, but leave the secure WebSocket alone
-        if Custom.ENV_ONLY_WSS:
-            addresses = [a for a in addresses if "/tls/ws" in a]
-            if len(addresses) == 0:
-                log.error("Connection failed! (the peer has no secure WebSocket address and NODE_ONLY_WSS=1 allows "
-                          "nothing else)")
-                return None, False
         if len(addresses) == 0:
             logger.error("Connection failed! (not even tried, no usable addresses)")
             return None, False
@@ -1059,8 +1051,15 @@ class P2P:
             logger.info(f"Connected to peer {peer_id} via {connected_addr_str} "
                         f"(through relay: {through_relay})")
             return peer_id, through_relay
-        except P2PError:
+        except P2PError as e:
             logger.error("Connection failed!")
+
+            # With the flag the library refuses every address but a secure WebSocket (only_wss.go): the person who set
+            # it must see why a peer stays out of reach, and the logger of this module is silent by default. The reason
+            # given by the library is the cause of the error that connect_to raises
+            if Custom.ENV_ONLY_WSS:
+                log.error(f"Connection failed with NODE_ONLY_WSS=1, which allows only secure WebSocket "
+                          f"({e.__cause__ or e})")
             return None, False
 
     async def disconnect(self, peer_id: str) -> bool:

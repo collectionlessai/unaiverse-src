@@ -417,7 +417,7 @@ func CreateNode(
 
 	// With OnlyWSS the node has no other transport than the WebSocket one added below. Dialing only the secure
 	// WebSocket addresses would not be enough: libp2p learns the others of a peer once connected, and prefers them
-	// when it dials again.
+	// when it dials again. Its gater keeps the dials on the secure WebSocket (see only_wss.go).
 	if !cfg.Network.OnlyWSS {
 		options = append(options,
 			libp2p.Transport(tcp.NewTCPTransport),
@@ -426,6 +426,8 @@ func CreateNode(
 			libp2p.Transport(webtransport.New),
 			libp2p.Transport(webrtc.New),
 		)
+	} else {
+		options = append(options, libp2p.ConnectionGater(onlyWSSGater{}))
 	}
 
 	// Add WebSocket transport, with or without TLS based on cert availability
