@@ -263,6 +263,11 @@ class _Logger:
         with self._lock:
             self._active |= frozenset(channels)
 
+    def is_active(self, ch: Ch) -> bool:
+        """Tells whether a channel is active, so that who enables it for a while knows whether to disable it later."""
+        with self._lock:
+            return ch in self._active
+
     def disable(self, *channels: Ch) -> None:
         """Disable one or more channels at runtime. Some channels cannot be disabled."""
         with self._lock:

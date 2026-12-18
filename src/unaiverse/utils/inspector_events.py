@@ -61,6 +61,9 @@ class InspectorEvents:
         self.failure_reason = None
         self.forget_runs()
 
+        # The channels that the owner asked for (the command "log" of the inspector), besides the always-on ones
+        self.extra_channels = frozenset()
+
     def forget_runs(self) -> None:
         """Forgets the runs of failures, which the next entry that is not about an action would end anyway."""
         self.starts = {}  # Machine name -> the fields of its last action_start
@@ -280,6 +283,13 @@ class InspectorEvents:
         """
         if Ch(channel) in ALWAYS_ON_CHANNELS:
             self.add("log", ch=channel, msg=str(record['msg']))
+        elif Ch(channel) in self.extra_channels:
+
+            # Unlike the lines above, these do not end the runs of failures: a channel that logs at each tick would
+            # otherwise turn the collapsed failures of an idle agent into one entry per attempt
+            with self.lock:
+                if self.recording:
+                    self.append("log", {'ch': channel, 'msg': str(record['msg'])})
 
     def take(self) -> list[dict]:
         """Takes the oldest entries that the next status carries, at most MAX_PER_STATUS.

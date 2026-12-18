@@ -80,6 +80,39 @@ def test_log_lines_of_the_console_channels_become_entries(harness_clock, monkeyp
     assert list(inspector_events.entries) == []
 
 
+def test_the_owner_asks_for_more_channels_and_the_node_logs_as_before_when_the_inspector_leaves(harness_clock,
+                                                                                                 monkeypatch):
+    # MISC is on in the node and NETWORK is off. When the inspector leaves only NETWORK goes off again
+    logger = _Logger(name="test", log_dir="/tmp", active={Ch.USER, Ch.MISC}, screen=set(), no_color=True,
+                     file_enabled=False)
+    monkeypatch.setattr(log, "_Logger__instance", logger)
+
+    class GoneNode:
+        class conn:
+            @staticmethod
+            def get_pool_of(peer_id):
+                return None  # The inspector is in no pool: drop_if_gone() deactivates it
+
+    inspector = Inspector(GoneNode())
+    inspector.activate("inspector-peer")
+    asyncio.run(inspector.handle_command("log", "NETWORK, MISC", "c1"))
+    logger.network("peer connected")
+    logger.misc("startup done")
+    logger.session("not asked")
+    lines = [(e["ch"], e["msg"]) for e in inspector_events.entries if e["kind"] == "log"]
+    assert ("NETWORK", "peer connected") in lines and ("MISC", "startup done") in lines
+    assert "SESSION" not in [ch for ch, msg in lines]
+    assert inspector.acks[-1]["ok"] is True
+
+    # A name that is not a channel changes nothing and says why
+    asyncio.run(inspector.handle_command("log", "NETWORK,LOUD", "c2"))
+    assert inspector.acks[-1]["error"] == "Unknown log channel: LOUD"
+    assert inspector_events.extra_channels == {Ch.NETWORK, Ch.MISC}
+
+    inspector.drop_if_gone()
+    assert logger.is_active(Ch.MISC) and not logger.is_active(Ch.NETWORK)
+
+
 def test_a_new_start_empties_the_timeline(harness_clock):
     inspector_events.start()
     inspector_events.add("log", msg="old")

@@ -16,7 +16,7 @@ import json
 import psutil
 from typing import TYPE_CHECKING
 from unaiverse.clock import clock
-from unaiverse.utils.logger import log
+from unaiverse.utils.logger import log, Ch
 from unaiverse.networking.p2p.messages import Msg
 from unaiverse.streams.dataprops import StreamType
 from unaiverse.streams.streams import Stream, DataProps
@@ -61,6 +61,10 @@ class Inspector:
         # The answers to the commands received since the last status, which carries them
         self.acks = []
 
+        # The log channels that the command "log" switched on in the logger, which were off before it: the inspector
+        # switches them off again when it leaves, so that the node logs as it did before the inspection
+        self.channels_switched_on = set()
+
         # This process, whose CPU is measured between two statuses (psutil compares with the previous call). In the
         # browser psutil is an empty module (Pyodide.js of the SDK) and there is no process to measure: None then
         try:
@@ -86,6 +90,7 @@ class Inspector:
         # starts empty
         self.cache = Inspector.empty_cache()
         self.activated_at = clock.get_cycle_time()
+        self.switch_off_log_channels()  # An INSPECT_ON again after a drop starts from the channels of the node
         inspector_events.start()
         log.misc("Inspector activated")
 
@@ -105,6 +110,7 @@ class Inspector:
         self.activated = False
         self.peer_id = None
         self.cache = Inspector.empty_cache()
+        self.switch_off_log_channels()
         inspector_events.stop()
         log.misc("Inspector disconnected")
 
@@ -149,6 +155,12 @@ class Inspector:
             elif cmd == "play":
                 log.user("Inspector asked to play")
                 self.told_to_pause = False
+            elif cmd == "log":
+                log.user(f"Inspector asked for the log channels: {arg}")
+                if arg is None:
+                    error = "Missing inspector arguments!"
+                else:
+                    error = self.set_log_channels(arg)
             elif cmd == "save":
                 log.user("Inspector asked to save")
                 if arg is None:
@@ -167,6 +179,42 @@ class Inspector:
         if error is not None:
             log.error(error)
         self.acks.append({'id': cmd_id, 'cmd': cmd, 'ok': error is None, 'error': error, 't': clock.get_time()})
+
+    def set_log_channels(self, arg: str) -> str | None:
+        """Sends to the inspector the lines of the channels it asked for, besides the always-on ones.
+
+        Args:
+            arg: The names of the channels separated by commas, as "NETWORK,SESSION". An empty string goes back to the
+                always-on channels only.
+
+        Returns:
+            None, or the error for the answer when a name is not a channel (nothing changes then).
+        """
+        channels = set()
+        for name in arg.split(","):
+            name = name.strip()
+            if name == "":
+                continue
+            if name not in Ch.__members__:
+                return f"Unknown log channel: {name}"
+            channels.add(Ch[name])
+
+        # A channel that is off in the logger never reaches the timeline. It is switched on here and off when the
+        # inspector leaves
+        self.switch_off_log_channels()
+        for ch in channels:
+            if not log.is_active(ch):
+                log.enable(ch)
+                self.channels_switched_on.add(ch)
+        inspector_events.extra_channels = frozenset(channels)
+        return None
+
+    def switch_off_log_channels(self) -> None:
+        """Switches off the channels that the command "log" switched on, and only those."""
+        if len(self.channels_switched_on) > 0:
+            log.disable(*self.channels_switched_on)
+        self.channels_switched_on = set()
+        inspector_events.extra_channels = frozenset()
 
     def running_machines(self) -> dict[str, "HybridStateMachine"]:
         """Tells which machines the hosted entity runs now.
