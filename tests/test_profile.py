@@ -195,6 +195,17 @@ def test_specs_are_auto_filled():
     assert isinstance(dynamic["memory_gb"], float)
 
 
+def test_a_received_profile_asks_nothing_to_the_web(monkeypatch):
+    """A profile built by another node has its specs: the fields it leaves empty (is_relay, accept_files...)
+    are not specs, and the web calls that fill the specs would stop the node that receives it."""
+    wire = json.loads(json.dumps(make_profile().get_all_profile()))
+    assert wire["dynamic"]["is_relay"] is None
+    asked = []
+    monkeypatch.setattr(NodeProfile, "_get_current_specs", lambda self: asked.append(1) or {})
+    NodeProfile.from_dict(wire)
+    assert asked == []
+
+
 def test_public_ip_sentinel_when_network_down():
     """With HTTP mocked to fail, the public IP falls back to its sentinel."""
     dynamic = make_profile().get_dynamic_profile()

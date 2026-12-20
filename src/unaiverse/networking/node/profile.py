@@ -28,6 +28,10 @@ class NodeProfile:
     Profile information for a node.
     """
 
+    # What _get_current_specs gives
+    SPEC_FIELDS = ("timestamp", "os", "cpu_cores", "logical_cpus", "memory_gb", "memory_avail", "memory_used",
+                   "public_ip_address", "guessed_location")
+
     def __init__(self,
                  static: dict,
                  dynamic: dict,
@@ -456,12 +460,13 @@ class NodeProfile:
         Also updates ``_profile_last_updated``.
         """
         dynamic_profile = self.get_dynamic_profile()
-        current_specs = None
-        for k in dynamic_profile.keys():
-            if dynamic_profile[k] is None:
-                if current_specs is None:
-                    current_specs = self._get_current_specs()
-                if k in current_specs:
+
+        # The specs ask the web for the public address and stop the node meanwhile: never for the fields they do not
+        # have, which are often empty in the profile received from another node
+        if any(dynamic_profile[k] is None for k in self.SPEC_FIELDS):
+            current_specs = self._get_current_specs()
+            for k in self.SPEC_FIELDS:
+                if dynamic_profile[k] is None:
                     dynamic_profile[k] = current_specs[k]
 
         self._profile_last_updated = datetime.datetime.now(timezone.utc)  # Mark profile as checked/updated
