@@ -20,6 +20,7 @@ from collections import namedtuple
 from unaiverse.custom import Custom
 from unaiverse.utils.logger import log
 from unaiverse.networking.p2p.messages import Msg
+from unaiverse.streams.dataprops import DataProps
 from unaiverse.networking.p2p.p2p import P2P, P2PError
 from unaiverse.networking.node.tokens import TokenVerifier
 from unaiverse.networking.session.session_manager import SessionManager
@@ -717,6 +718,12 @@ class NodeConn:
 
         for msg_obj in chat_messages:
             log.network(f"<<< RECEIVED {msg_obj.content_type} through channel {msg_obj.channel}", sub=sm.log_sub)
+
+            # Only the owner of a topic may write on it: anyone can publish there, signing as themselves
+            if (DataProps.is_pubsub_from_net_hash(msg_obj.channel) and
+                    msg_obj.sender != DataProps.peer_id_from_net_hash(msg_obj.channel)):
+                log.error(f"Dropping a message on {msg_obj.channel}: {msg_obj.sender} does not own it", sub=sm.log_sub)
+                continue
 
             # filter only valid messages to return: a sender already in a pool, or one
             # of this cycle's admitted world agents/masters (the frozen snapshot above).

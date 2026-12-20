@@ -18,6 +18,7 @@ from unaiverse.networking.node.connpool import (
 )
 from unaiverse.networking.session import SessMsg
 from unaiverse.networking.session.session import SessionState
+from unaiverse.networking.p2p.messages import Msg
 from unaiverse.networking.p2p.p2p import P2P
 
 pytestmark = pytest.mark.unit
@@ -156,6 +157,27 @@ def test_chat_message_still_uses_legacy_path(pools_with_one_p2p, monkeypatch):
     assert len(chat) == 1
     assert chat[0] is fake_msg
     assert chat[0].piggyback.startswith("node-xyz")
+
+
+@pytest.mark.parametrize("sender, channel, accepted", [
+    ("alice", "alice::ps:news", True),
+    ("bob", "alice::ps:news", False),
+    ("bob", "alice::dm:processor_in", True),
+])
+def test_only_the_owner_of_a_topic_may_write_on_it(pools_with_one_p2p, monkeypatch, sender, channel, accepted):
+    """A known peer that publishes on the topic of another one, signing as itself, is
+    dropped. Direct messages on the streams of another peer are not affected."""
+    pools, fake = pools_with_one_p2p
+    pools.peer_id_to_pool_name[sender] = NodeConn.P2P_PUBLIC
+
+    async def _verify(token, sender):
+        return ("node-xyz", None)
+    monkeypatch.setattr(pools, "verify_token", _verify)
+
+    msg = Msg(sender=sender, content_type=Msg.MISC, content={"text": "hello"}, channel=channel, piggyback="jwt0")
+    fake._batch = [{"from": sender, "data": msg.to_bytes(), "protocol": ""}]
+    chat, _ = _run(pools.get_messages(p2p_name=NodeConn.P2P_PUBLIC))
+    assert len(chat) == (1 if accepted else 0)
 
 
 def test_mixed_batch_split_correctly(pools_with_one_p2p, monkeypatch):
