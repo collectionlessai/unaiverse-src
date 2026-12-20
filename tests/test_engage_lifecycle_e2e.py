@@ -342,6 +342,25 @@ def test_full_loop_engage_is_dropped_by_placeholder_behav(harness_clock, roles):
     assert agent_s.im.received == {}
 
 
+# (e2) a peer asks only in its own name
+
+@pytest.mark.parametrize("requester, accepted", [("T-world", True), ("somebody-else", False), (None, False)])
+def test_a_request_in_the_name_of_another_peer_is_dropped(harness_clock, roles, requester, accepted):
+    """The requester is written in the request, and only the sender is verified: when they
+    differ, the request never reaches the behavior of the agent."""
+    sb, conn_t, conn_s, node_t, agent_t, node_s, agent_s = _build_world_pair()
+    asked = []
+    agent_s.behav.request_action = lambda interaction: asked.append(interaction.requester) or False
+    request = Interaction(action_name="engage", requester=requester, target=["S-world"])
+
+    async def _run():
+        await conn_t.send("S-world", channel_trail=None, content=request.to_dict(), content_type=Msg.INTERACTION)
+        await node_s._Node__handle_network_messages()
+
+    asyncio.run(_run())
+    assert asked == (["T-world"] if accepted else [])
+
+
 # (f) disconnect_by_role targets only enrolled agents (close-spam fix)
 
 def test_disconnect_by_role_targets_only_enrolled_agents(roles):
