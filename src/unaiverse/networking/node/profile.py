@@ -28,10 +28,6 @@ class NodeProfile:
     Profile information for a node.
     """
 
-    # What _get_current_specs gives
-    SPEC_FIELDS = ("timestamp", "os", "cpu_cores", "logical_cpus", "memory_gb", "memory_avail", "memory_used",
-                   "public_ip_address", "guessed_location")
-
     def __init__(self,
                  static: dict,
                  dynamic: dict,
@@ -159,9 +155,6 @@ class NodeProfile:
         # Internally required attributes
         self._profile_last_updated = None  # Will be set by calling _fill_missing_specs or check_and_update_specs
         self._geolocation_cache = {}  # Will be needed to avoid too many IP-related lookups
-
-        # Filling the missing information (machine-level information, specs) that can be automatically extracted
-        self._fill_missing_specs()
 
         # Flag
         self._connections_updated = False
@@ -373,7 +366,7 @@ class NodeProfile:
 
         try:
             url = f"http://ip-api.com/json/{ip_address}"
-            response = requests.get(url)
+            response = requests.get(url, timeout=5)
             response.raise_for_status()
             data = response.json()
             if data.get("status") == "success":
@@ -456,17 +449,17 @@ class NodeProfile:
     def _fill_missing_specs(self) -> None:
         """Fills any ``None`` fields in the dynamic profile with current system specs.
 
+        For the profile of this node only: they are the specs of this machine, and finding them takes some web calls.
         Only calls ``_get_current_specs`` if at least one dynamic field is still ``None``.
         Also updates ``_profile_last_updated``.
         """
         dynamic_profile = self.get_dynamic_profile()
-
-        # The specs ask the web for the public address and stop the node meanwhile: never for the fields they do not
-        # have, which are often empty in the profile received from another node
-        if any(dynamic_profile[k] is None for k in self.SPEC_FIELDS):
-            current_specs = self._get_current_specs()
-            for k in self.SPEC_FIELDS:
-                if dynamic_profile[k] is None:
+        current_specs = None
+        for k in dynamic_profile.keys():
+            if dynamic_profile[k] is None:
+                if current_specs is None:
+                    current_specs = self._get_current_specs()
+                if k in current_specs:
                     dynamic_profile[k] = current_specs[k]
 
         self._profile_last_updated = datetime.datetime.now(timezone.utc)  # Mark profile as checked/updated

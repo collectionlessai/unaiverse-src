@@ -189,33 +189,41 @@ def test_dynamic_template_structure():
 
 def test_specs_are_auto_filled():
     """_fill_missing_specs populates the machine-level spec fields."""
-    dynamic = make_profile().get_dynamic_profile()
+    profile = make_profile()
+    profile._fill_missing_specs()
+    dynamic = profile.get_dynamic_profile()
     assert isinstance(dynamic["os"], str) and dynamic["os"]
     assert isinstance(dynamic["timestamp"], str) and dynamic["timestamp"]
     assert isinstance(dynamic["memory_gb"], float)
 
 
-def test_a_received_profile_asks_nothing_to_the_web(monkeypatch):
-    """A profile built by another node has its specs: the fields it leaves empty (is_relay, accept_files...)
-    are not specs, and the web calls that fill the specs would stop the node that receives it."""
-    wire = json.loads(json.dumps(make_profile().get_all_profile()))
-    assert wire["dynamic"]["is_relay"] is None
+def test_a_received_profile_is_not_filled(monkeypatch):
+    """The browser sends its specs empty: they stay so, and nothing is asked to the web."""
+    wire = make_profile(dynamic={"peer_id": "QmPeer123"}).get_all_profile()
+    empty = ["os", "cpu_cores", "logical_cpus", "memory_gb", "memory_avail", "memory_used", "public_ip_address",
+             "guessed_location"]
+    wire["dynamic"].update({k: None for k in empty})
     asked = []
     monkeypatch.setattr(NodeProfile, "_get_current_specs", lambda self: asked.append(1) or {})
-    NodeProfile.from_dict(wire)
+    dynamic = NodeProfile.from_dict(wire).get_dynamic_profile()
     assert asked == []
+    assert all(dynamic[k] is None for k in empty)
 
 
 def test_public_ip_sentinel_when_network_down():
     """With HTTP mocked to fail, the public IP falls back to its sentinel."""
-    dynamic = make_profile().get_dynamic_profile()
+    profile = make_profile()
+    profile._fill_missing_specs()
+    dynamic = profile.get_dynamic_profile()
     assert dynamic["public_ip_address"] == "Public IP not available."
 
 
 def test_guessed_location_follows_manual_location():
     """With manual location_method, guessed_location mirrors the static location."""
     static = make_static(location={"city": "Siena"}, location_method="manual")
-    dynamic = make_profile(static=static).get_dynamic_profile()
+    profile = make_profile(static=static)
+    profile._fill_missing_specs()
+    dynamic = profile.get_dynamic_profile()
     assert dynamic["guessed_location"] == {"city": "Siena"}
 
 
@@ -227,7 +235,9 @@ def test_provided_dynamic_scalar_is_kept():
 
 def test_provided_dynamic_does_not_get_overwritten_by_specs():
     """A provided spec field (os) is not clobbered by _fill_missing_specs."""
-    dynamic = make_profile(dynamic={"os": "CustomOS-1.0"}).get_dynamic_profile()
+    profile = make_profile(dynamic={"os": "CustomOS-1.0"})
+    profile._fill_missing_specs()
+    dynamic = profile.get_dynamic_profile()
     assert dynamic["os"] == "CustomOS-1.0"
 
 
