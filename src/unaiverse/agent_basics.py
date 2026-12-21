@@ -636,6 +636,11 @@ class AgentBasics:
         # Creating the interaction object
         interaction = Interaction.from_dict(interaction_dict)
 
+        # The requester is written by who sends the request: it must be the (verified) sender, not somebody else
+        if interaction.requester != sender:
+            log.error(f"Dropping a request of {sender} in the name of {interaction.requester}")
+            return
+
         # Marking
         public = sender in self.public_agents
 
