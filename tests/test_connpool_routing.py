@@ -137,7 +137,7 @@ def test_chat_message_still_uses_legacy_path(pools_with_one_p2p, monkeypatch):
 
     fake_msg = MagicMock()
     fake_msg.content_type = "misc"
-    fake_msg.channel = "ch"
+    fake_msg.channel = "12D3KooWChat::dm:me-misc"
     fake_msg.sender = "12D3KooWChat"
     fake_msg.piggyback = "fake-jwt0"
     monkeypatch.setattr(msg_mod.Msg, "from_bytes", staticmethod(lambda _b: fake_msg))
@@ -162,11 +162,12 @@ def test_chat_message_still_uses_legacy_path(pools_with_one_p2p, monkeypatch):
 @pytest.mark.parametrize("sender, channel, accepted", [
     ("alice", "alice::ps:news", True),
     ("bob", "alice::ps:news", False),
-    ("bob", "alice::dm:processor_in", True),
+    ("bob", "bob::dm:me-stream_sample~processor", True),
+    ("bob", "alice::dm:me-stream_sample~processor", False),
 ])
-def test_only_the_owner_of_a_topic_may_write_on_it(pools_with_one_p2p, monkeypatch, sender, channel, accepted):
-    """A known peer that publishes on the topic of another one, signing as itself, is
-    dropped. Direct messages on the streams of another peer are not affected."""
+def test_only_the_owner_of_a_channel_may_write_on_it(pools_with_one_p2p, monkeypatch, sender, channel, accepted):
+    """A known peer that writes on the channel of another one, signing as itself, is
+    dropped: a topic of another peer, or a direct message in the name of another peer."""
     pools, fake = pools_with_one_p2p
     pools.peer_id_to_pool_name[sender] = NodeConn.P2P_PUBLIC
 
@@ -187,7 +188,7 @@ def test_mixed_batch_split_correctly(pools_with_one_p2p, monkeypatch):
 
     fake_msg = MagicMock()
     fake_msg.content_type = "misc"
-    fake_msg.channel = "ch"
+    fake_msg.channel = "12D3KooWChat::dm:me-misc"
     fake_msg.sender = "12D3KooWChat"
     fake_msg.piggyback = "fake-jwt0"
     monkeypatch.setattr(msg_mod.Msg, "from_bytes", staticmethod(lambda _b: fake_msg))
@@ -758,7 +759,7 @@ def test_get_messages_gate_reads_cycle_snapshot(pools_with_one_p2p, monkeypatch)
 
     fake_msg = MagicMock()
     fake_msg.content_type = "misc"
-    fake_msg.channel = "ch"
+    fake_msg.channel = "lateagent::dm:me-misc"
     fake_msg.sender = "lateagent"
     fake_msg.piggyback = "jwt0"
     monkeypatch.setattr(msg_mod.Msg, "from_bytes", staticmethod(lambda _b: fake_msg))

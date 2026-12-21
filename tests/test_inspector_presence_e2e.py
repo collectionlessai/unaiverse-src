@@ -68,7 +68,7 @@ class _Inspector:
     def say(self, content_type: str, content=None) -> None:
         """Queue a chat message for the node (it reads it at its next poll)."""
         self.p2p.chat_inbox.append(Msg(sender=INSPECTOR_PEER, content_type=content_type,
-                                       content=content, channel="inspector",
+                                       content=content, channel=f"{INSPECTOR_PEER}::dm:me-{content_type}",
                                        piggyback=self.token + "1"))
 
     async def attach(self, node) -> None:

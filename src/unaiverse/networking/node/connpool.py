@@ -719,9 +719,9 @@ class NodeConn:
         for msg_obj in chat_messages:
             log.network(f"<<< RECEIVED {msg_obj.content_type} through channel {msg_obj.channel}", sub=sm.log_sub)
 
-            # Only the owner of a topic may write on it: anyone can publish there, signing as themselves
-            if (DataProps.is_pubsub_from_net_hash(msg_obj.channel) and
-                    msg_obj.sender != DataProps.peer_id_from_net_hash(msg_obj.channel)):
+            # A channel starts with the peer id of its owner (the owner of a topic, the sender of a direct message) and
+            # the receiver files the message under it: anyone can write any channel, signing as themselves
+            if msg_obj.sender != DataProps.peer_id_from_net_hash(msg_obj.channel):
                 log.error(f"Dropping a message on {msg_obj.channel}: {msg_obj.sender} does not own it", sub=sm.log_sub)
                 continue
 
