@@ -29,6 +29,7 @@ package libp2pwebrtc
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/p2p/transport/webrtc/pb"
@@ -45,6 +46,14 @@ import (
 // streams, say streams 1 & 2. It reads from stream 1 only after receiving message from
 // stream 2. A buffer of 10 messages should serve all such situations.
 const sctpReceiveBufferSize = 10 * maxReceiveMessageSize
+
+// A peer that went silent is given up after the first two of these together. Until then the swarm takes the connection
+// for a good one.
+const (
+	disconnectedTimeout = 5 * time.Second
+	failedTimeout       = 25 * time.Second
+	keepAliveInterval   = 2 * time.Second
+)
 
 // webRTCConnection holds the webrtc.PeerConnection with the queue for incoming data channels created by the peer.
 //
@@ -66,6 +75,10 @@ func newWebRTCConnection(scope network.ConnManagementScope, config webrtc.Config
 	settings := webrtc.SettingEngine{LoggerFactory: pionLoggerFactory}
 	settings.DetachDataChannels()
 	settings.SetSCTPMaxReceiveBufferSize(sctpReceiveBufferSize)
+	// A browser gives its host as an mDNS name, so its address is first seen in its packets (a peer-reflexive
+	// candidate). pion would wait a second before it takes such a pair.
+	settings.SetPrflxAcceptanceMinWait(0)
+	settings.SetICETimeouts(disconnectedTimeout, failedTimeout, keepAliveInterval)
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
 	pc, err := api.NewPeerConnection(config)
 	if err != nil {
