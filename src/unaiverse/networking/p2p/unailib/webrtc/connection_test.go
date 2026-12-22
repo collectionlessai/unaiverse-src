@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"testing"
@@ -187,4 +188,141 @@ func TestMessagesLargerThanTheReadBuffer(t *testing.T) {
 	if !bytes.Equal(got, sent) {
 		t.Fatalf("got %d bytes, sent %d", len(got), len(sent))
 	}
+}
+
+// waitFreeID waits until c has an ID to use again. pion forgets the old stream a moment after it says that the channel
+// was reset, hence the pause.
+func waitFreeID(t *testing.T, c *connection) {
+	t.Helper()
+	for range 1000 {
+		c.m.Lock()
+		free := len(c.freeIDs)
+		c.m.Unlock()
+		if free > 0 {
+			time.Sleep(50 * time.Millisecond)
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("no ID came back")
+}
+
+// An ID comes back only when the other side has closed the channel too.
+func TestIDIsNotReusedBeforeItsReset(t *testing.T) {
+	offerer, answerer := newTestConnection(t, "offerer", "answerer"), newTestConnection(t, "answerer", "offerer")
+	connect(t, offerer, answerer)
+	offerer.freshIDs = 1
+	out, in := openStream(t, offerer, answerer)
+
+	out.Reset()
+	time.Sleep(300 * time.Millisecond)
+	if id, err := offerer.takeID(); err == nil {
+		t.Fatalf("ID %d given again, the other side has not closed the channel", *id)
+	}
+
+	in.Reset()
+	waitFreeID(t, offerer)
+	if again, _ := openStream(t, offerer, answerer); again.id != out.id {
+		t.Fatalf("opened on channel %d, only %d was free", again.id, out.id)
+	}
+}
+
+// The other side may use the ID of a finished channel again while the application here has not closed the old stream.
+func TestAcceptReusedID(t *testing.T) {
+	offerer, answerer := newTestConnection(t, "offerer", "answerer"), newTestConnection(t, "answerer", "offerer")
+	connect(t, offerer, answerer)
+	offerer.freshIDs = 1
+	out, old := openStream(t, offerer, answerer)
+	for _, s := range []*stream{out, old} {
+		if err := s.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, s := range []*stream{out, old} {
+		if _, err := io.ReadAll(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFreeID(t, offerer)
+
+	_, in := openStream(t, offerer, answerer)
+	if in.id != old.id {
+		t.Fatalf("accepted channel %d, expected %d again", in.id, old.id)
+	}
+	old.Close()
+	if _, ok := answerer.streams[in]; !ok {
+		t.Fatal("the close of the old stream removed the new one")
+	}
+}
+
+// More streams than one side has IDs. Each one waits for its answer, because pion/sctp drops the new streams when more
+// than 16 wait to be accepted.
+func TestMoreStreamsThanIDs(t *testing.T) {
+	offerer, answerer := newTestConnection(t, "offerer", "answerer"), newTestConnection(t, "answerer", "offerer")
+	connect(t, offerer, answerer)
+	go func() {
+		for {
+			s, err := answerer.AcceptStream()
+			if err != nil {
+				return
+			}
+			go func() {
+				io.Copy(s, s)
+				s.Close()
+			}()
+		}
+	}()
+
+	const workers, each = 8, 4200
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	results := make(chan error, workers)
+	for w := range workers {
+		go func() {
+			for i := range each {
+				if err := echo(ctx, offerer, fmt.Sprint(w, i)); err != nil {
+					results <- fmt.Errorf("stream %d of worker %d: %w", i, w, err)
+					return
+				}
+			}
+			results <- nil
+		}()
+	}
+	for range workers {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Every ID comes back, or a connection that lasts for days would run out of them.
+	for range 1000 {
+		offerer.m.Lock()
+		free := len(offerer.freeIDs)
+		offerer.m.Unlock()
+		if free == freshStreamIDs {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%d IDs came back of %d", len(offerer.freeIDs), freshStreamIDs)
+}
+
+// echo sends text on a stream of its own and wants it back.
+func echo(ctx context.Context, c *connection, text string) error {
+	s, err := c.OpenStream(ctx)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	s.SetDeadline(time.Now().Add(30 * time.Second))
+	if _, err := s.Write([]byte(text)); err != nil {
+		return err
+	}
+	if err := s.CloseWrite(); err != nil {
+		return err
+	}
+	if got, err := io.ReadAll(s); err != nil || string(got) != text {
+		return fmt.Errorf("got %q, %v", got, err)
+	}
+	return nil
 }

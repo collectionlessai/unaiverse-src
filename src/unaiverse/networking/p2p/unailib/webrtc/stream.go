@@ -1,5 +1,6 @@
 // Copied from github.com/libp2p/go-libp2p v0.52.0, p2p/transport/webrtc/stream.go.
-// Changed: the reader of the messages is the messageReader of this package.
+// Changed: the reader of the messages is the messageReader of this package, and a closed stream tells when the other
+// side has closed its channel too.
 //
 // The MIT License (MIT)
 //
@@ -27,6 +28,7 @@ package libp2pwebrtc
 
 import (
 	"errors"
+	"io"
 	"os"
 	"sync"
 	"time"
@@ -119,6 +121,7 @@ type stream struct {
 
 	onDoneOnce          sync.Once
 	onDone              func()
+	onReset             func() // the other side has closed the channel too; nil on an inbound stream
 	id                  uint16 // for logging purposes
 	dataChannel         *datachannel.DataChannel
 	closeForShutdownErr error
@@ -253,6 +256,10 @@ func (s *stream) spawnControlMessageReader() {
 	s.controlMessageReaderOnce.Do(func() {
 		// Spawn a goroutine to ensure that we're not holding any locks
 		go func() {
+			if s.onReset != nil {
+				defer s.waitForReset()
+			}
+
 			// cleanup the sctp deadline timer goroutine
 			defer s.setDataChannelReadDeadline(time.Time{})
 
@@ -307,6 +314,25 @@ func (s *stream) spawnControlMessageReader() {
 			}
 		}()
 	})
+}
+
+// waitForReset reads until the other side resets the channel, which it does in answer to our close. pion tells it with an
+// EOF, and never calls the OnClose of a detached channel.
+func (s *stream) waitForReset() {
+	var msg pb.Message
+	for {
+		err := s.reader.ReadMsg(&msg)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			s.setDataChannelReadDeadline(time.Time{})
+			continue
+		}
+		if err == io.EOF {
+			s.onReset()
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 func (s *stream) cleanup() {

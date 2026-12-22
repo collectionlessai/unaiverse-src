@@ -1,5 +1,6 @@
 // Copied from github.com/libp2p/go-libp2p v0.52.0, p2p/transport/webrtc/connection.go.
-// Changed: the name of the transport, its type, and the ID of an outbound stream, which pion picks.
+// Changed: the name of the transport, its type, the IDs of the outbound streams, and the table of the streams, which
+// no longer goes by ID.
 //
 // The MIT License (MIT)
 //
@@ -47,6 +48,10 @@ var _ tpt.CapableConn = &connection{}
 
 const maxAcceptQueueLen = 256
 
+// freshStreamIDs is how many IDs pion gives to one side of a connection, without the one of the "init" channel. It
+// never gives an ID twice.
+const freshStreamIDs = 32766
+
 type errConnectionTimeout struct{}
 
 var _ net.Error = &errConnectionTimeout{}
@@ -77,8 +82,10 @@ type connection struct {
 	remoteKey       ic.PubKey
 	remoteMultiaddr ma.Multiaddr
 
-	m       sync.Mutex
-	streams map[uint16]*stream
+	m        sync.Mutex
+	streams  map[*stream]struct{}
+	freshIDs int      // how many IDs pion can still give
+	freeIDs  []uint16 // the IDs of our channels that both sides have closed, the oldest first
 
 	acceptQueue chan dataChannel
 
@@ -114,7 +121,8 @@ func newConnection(
 		remoteMultiaddr: remoteMultiaddr,
 		ctx:             ctx,
 		cancel:          cancel,
-		streams:         make(map[uint16]*stream),
+		streams:         make(map[*stream]struct{}),
+		freshIDs:        freshStreamIDs,
 
 		acceptQueue: incomingDataChannels,
 	}
@@ -174,7 +182,7 @@ func (c *connection) closeWithError(err error) {
 		streams := c.streams
 		c.streams = nil
 		c.m.Unlock()
-		for _, s := range streams {
+		for s := range streams {
 			s.closeForShutdown(err)
 		}
 		c.scope.Done()
@@ -190,9 +198,13 @@ func (c *connection) OpenStream(ctx context.Context) (network.MuxedStream, error
 		return nil, c.closeErr
 	}
 
-	// The ID is known only once the channel is open: the connection may be in use before its SCTP association is up,
-	// and pion gives the IDs then.
-	dc, err := c.pc.CreateDataChannel("", nil)
+	id, err := c.takeID()
+	if err != nil {
+		return nil, err
+	}
+	// The ID that pion gives is known only once the channel is open: the connection may be in use before its SCTP
+	// association is up, and pion gives the IDs then.
+	dc, err := c.pc.CreateDataChannel("", &webrtc.DataChannelInit{ID: id})
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +220,9 @@ func (c *connection) OpenStream(ctx context.Context) (network.MuxedStream, error
 		return nil, fmt.Errorf("detach channel failed: %w", err)
 	}
 	streamID := *dc.ID()
-	str := newStream(dc, rwc, maxSendMessageSize, func() { c.removeStream(streamID) })
+	var str *stream
+	str = newStream(dc, rwc, maxSendMessageSize, func() { c.removeStream(str) })
+	str.onReset = func() { c.freeID(streamID) }
 	if err := c.addStream(str); err != nil {
 		str.Reset()
 		return nil, fmt.Errorf("failed to add stream(%d) to connection: %w", streamID, err)
@@ -221,7 +235,8 @@ func (c *connection) AcceptStream() (network.MuxedStream, error) {
 	case <-c.ctx.Done():
 		return nil, c.closeErr
 	case dc := <-c.acceptQueue:
-		str := newStream(dc.channel, dc.stream, maxSendMessageSize, func() { c.removeStream(*dc.channel.ID()) })
+		var str *stream
+		str = newStream(dc.channel, dc.stream, maxSendMessageSize, func() { c.removeStream(str) })
 		if err := c.addStream(str); err != nil {
 			str.Reset()
 			return nil, err
@@ -244,17 +259,39 @@ func (c *connection) addStream(str *stream) error {
 	if c.streams == nil {
 		return c.closeErr
 	}
-	if _, ok := c.streams[str.id]; ok {
-		return errors.New("stream ID already exists")
-	}
-	c.streams[str.id] = str
+	// The table does not go by ID: a browser reuses the ID of a finished channel at once, also while the application
+	// here still holds the old stream.
+	c.streams[str] = struct{}{}
 	return nil
 }
 
-func (c *connection) removeStream(id uint16) {
+func (c *connection) removeStream(str *stream) {
 	c.m.Lock()
 	defer c.m.Unlock()
-	delete(c.streams, id)
+	delete(c.streams, str)
+}
+
+// takeID returns the ID for a new channel, nil while pion still has some to give. An ID is used again as late as
+// possible, because its reset may still be on its way to the other side.
+func (c *connection) takeID() (*uint16, error) {
+	c.m.Lock()
+	defer c.m.Unlock()
+	if c.freshIDs > 0 {
+		c.freshIDs--
+		return nil, nil
+	}
+	if len(c.freeIDs) == 0 {
+		return nil, errors.New("no free stream ID")
+	}
+	id := c.freeIDs[0]
+	c.freeIDs = c.freeIDs[1:]
+	return &id, nil
+}
+
+func (c *connection) freeID(id uint16) {
+	c.m.Lock()
+	defer c.m.Unlock()
+	c.freeIDs = append(c.freeIDs, id)
 }
 
 func (c *connection) onConnectionStateChange(state webrtc.PeerConnectionState) {
