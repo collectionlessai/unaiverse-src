@@ -19,6 +19,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	libp2pproto "github.com/libp2p/go-libp2p/core/protocol"
 	ma "github.com/multiformats/go-multiaddr"
+	"github.com/pion/sctp"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -317,7 +318,9 @@ func readChatStream(ni *NodeInstance, ps *persistentStream) {
 				logger.Debugf("[GO] 🔌 Instance %d: Stream %s with %s closed (EOF).\n", ni.instanceIndex, streamID, senderPeerID)
 			} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 				logger.Warnf("[GO] ⏳ Instance %d: Timeout reading length from Stream %s (%s): %v\n", ni.instanceIndex, streamID, senderPeerID, err)
-			} else if errors.Is(err, network.ErrReset) {
+			} else if errors.Is(err, network.ErrReset) || errors.Is(err, sctp.ErrChunk) || s.Conn().IsClosed() {
+				// A WebRTC connection that closes does not give ErrReset, as the others do. When it is the peer that
+				// closes it, ErrChunk can come before the connection counts as closed.
 				logger.Warnf("[GO] ⚙️ Instance %d: Stream %s with %s reset.\n", ni.instanceIndex, streamID, senderPeerID)
 			} else {
 				logger.Errorf("[GO] ❌ Instance %d: Error reading length from Stream %s (%s): %v\n", ni.instanceIndex, streamID, senderPeerID, err)
