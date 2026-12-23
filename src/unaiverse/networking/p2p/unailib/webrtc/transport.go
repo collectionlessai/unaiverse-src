@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -11,7 +12,6 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	tpt "github.com/libp2p/go-libp2p/core/transport"
-	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/pion/webrtc/v4"
 )
@@ -64,17 +64,48 @@ func (t *Transport) Connect(ctx context.Context, p peer.ID, turn bool) error {
 	return t.host.Connect(ctx, peer.AddrInfo{ID: p, Addrs: []ma.Multiaddr{webrtcAddr}})
 }
 
-// DialRanker is the ranker that a host with this transport needs. The default one dials /webrtc a second after the last
-// of the other addresses. Those of a peer behind a NAT do not answer, and with eight of them the swarm, which dials
-// eight addresses of a peer at a time, does not come to /webrtc before they time out.
-func DialRanker(addrs []ma.Multiaddr) []network.AddrDelay {
-	ranked := swarm.DefaultDialRanker(addrs)
-	for i := range ranked {
-		if ranked[i].Addr.Equal(webrtcAddr) {
-			ranked[i].Delay = 0
+// DialRanker is the dial ranker that a host with this transport needs, around the one it would have. It dials /webrtc at
+// once and leaves the other addresses to inner. The default ranker dials /webrtc a second after the last of the others.
+// Those of a peer behind a NAT do not answer, and with eight of them the swarm, which dials eight addresses of a peer at
+// a time, does not come to /webrtc before they time out.
+func DialRanker(inner network.DialRanker) network.DialRanker {
+	return func(addrs []ma.Multiaddr) []network.AddrDelay {
+		ranked := inner(addrs)
+		for i := range ranked {
+			if ranked[i].Addr.Equal(webrtcAddr) {
+				ranked[i].Delay = 0
+			}
+		}
+		return ranked
+	}
+}
+
+// AddrsFactory is the address factory that a host with this transport needs, around the one it would have. It announces
+// the circuits also in the form that a browser dials, and leaves out the bare /webrtc of our listener.
+//
+// It must work on the addresses it is given and on no other: go-libp2p also passes it the direct addresses alone, to
+// answer a hole punch, and a circuit added there would be dialled as one of them.
+func AddrsFactory(inner func([]ma.Multiaddr) []ma.Multiaddr) func([]ma.Multiaddr) []ma.Multiaddr {
+	return func(addrs []ma.Multiaddr) []ma.Multiaddr {
+		announced := slices.DeleteFunc(slices.Clone(inner(addrs)), webrtcAddr.Equal)
+		// The circuits come from addrs, because inner may rewrite them.
+		return append(announced, CircuitAddrs(addrs)...)
+	}
+}
+
+// CircuitAddrs gives the /webrtc form of the circuits among addrs, the one that a browser dials.
+//
+// Every circuit gets it for now, although a browser reaches only the relays on secure WebSocket. Which circuits should
+// have it is up to the work on the infrastructure (collectionlessai/unaiverse-dev#75). Until then the forms make the
+// list of a node longer, and the root server takes at most 10,000 characters of it (the column peer.maddresses).
+func CircuitAddrs(addrs []ma.Multiaddr) []ma.Multiaddr {
+	var circuits []ma.Multiaddr
+	for _, a := range addrs {
+		if _, err := a.ValueForProtocol(ma.P_CIRCUIT); err == nil {
+			circuits = append(circuits, a.Encapsulate(webrtcAddr))
 		}
 	}
-	return ranked
+	return circuits
 }
 
 func (t *Transport) Protocols() []int            { return []int{ma.P_WEBRTC} }

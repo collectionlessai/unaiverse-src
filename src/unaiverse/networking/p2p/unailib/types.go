@@ -18,6 +18,8 @@ import (
 	ping "github.com/libp2p/go-libp2p/p2p/protocol/ping"
 	ma "github.com/multiformats/go-multiaddr"
 	pwebrtc "github.com/pion/webrtc/v4"
+
+	libp2pwebrtc "unailib/webrtc"
 )
 
 // ChatProtocol defines the protocol ID string used for direct peer-to-peer messaging streams.
@@ -463,6 +465,9 @@ type NodeInstance struct {
 	// Rendezvous State
 	rendezvousMutex sync.RWMutex
 	rendezvousState *RendezvousState
+
+	// The /webrtc transport of the host: nil → the node has none (see CreateNode).
+	webrtcTransport *libp2pwebrtc.Transport
 
 	// WebRTC DataChannel connections (application-level, keyed by remote peer ID)
 	webrtcMutex       sync.RWMutex

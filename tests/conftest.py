@@ -378,11 +378,12 @@ def real_nodes(_libp2p_setup, tmp_path):
     created = []
 
     class _Factory:
-        def node(self, name: str, port: int = 0):
+        def node(self, name: str, port: int = 0, webrtc_enabled: bool = False):
             # Same `name` → same identity_dir → same peer-id: rebuilding a node
             # with a fixed port simulates a peer restart (fresh SessionManager,
             # same network identity). Port 0 lets the OS pick.
-            p2p, conn, sm = build_real_node(str(tmp_path / f"id-{name}"), port=port, node_id=name)
+            p2p, conn, sm = build_real_node(str(tmp_path / f"id-{name}"), port=port, node_id=name,
+                                            webrtc_enabled=webrtc_enabled)
             created.append(p2p)
             return p2p, conn, sm
 

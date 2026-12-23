@@ -21,6 +21,8 @@ import (
 	autorelay "github.com/libp2p/go-libp2p/p2p/host/autorelay"
 	ma "github.com/multiformats/go-multiaddr"
 	pwebrtc "github.com/pion/webrtc/v4"
+
+	libp2pwebrtc "unailib/webrtc"
 )
 
 func loadOrCreateIdentity(keyPath string) (crypto.PrivKey, error) {
@@ -708,6 +710,10 @@ func goGetNodeAddresses(
 		ni.addrMutex.RLock()
 		candidateAddrs = append(candidateAddrs, ni.localAddrs...)
 		candidateAddrs = append(candidateAddrs, ni.privateRelayAddrs...)
+		// These do not come from the host, whose address factory gives the others their /webrtc form.
+		if ni.webrtcTransport != nil {
+			candidateAddrs = append(candidateAddrs, libp2pwebrtc.CircuitAddrs(ni.privateRelayAddrs)...)
+		}
 		ni.addrMutex.RUnlock()
 	} else {
 		// --- Remote Peer Addresses ---

@@ -28,16 +28,19 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
+	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	rc "github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
 	ping "github.com/libp2p/go-libp2p/p2p/protocol/ping"
 	quic "github.com/libp2p/go-libp2p/p2p/transport/quic"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
-	webrtc "github.com/libp2p/go-libp2p/p2p/transport/webrtc"
+	webrtcdirect "github.com/libp2p/go-libp2p/p2p/transport/webrtc"
 	ws "github.com/libp2p/go-libp2p/p2p/transport/websocket"
 	webtransport "github.com/libp2p/go-libp2p/p2p/transport/webtransport"
 	ma "github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
 	pwebrtc "github.com/pion/webrtc/v4"
+
+	libp2pwebrtc "unailib/webrtc"
 )
 
 // recoverToCString is a defer helper for the exported FFI functions that return
@@ -424,11 +427,14 @@ func CreateNode(
 			libp2p.ShareTCPListener(),
 			libp2p.Transport(quic.NewTransport),
 			libp2p.Transport(webtransport.New),
-			libp2p.Transport(webrtc.New),
+			libp2p.Transport(webrtcdirect.New),
 		)
 	} else {
 		options = append(options, libp2p.ConnectionGater(onlyWSSGater{}))
 	}
+
+	// libp2p takes a single address factory: the parts of the setup below replace this one or wrap it.
+	addrsFactory := func(addrs []ma.Multiaddr) []ma.Multiaddr { return addrs }
 
 	// Add WebSocket transport, with or without TLS based on cert availability
 	if cfg.TLS.Domain != "" {
@@ -440,7 +446,7 @@ func CreateNode(
 		}
 		tlsConfig := &tls.Config{Certificates: []tls.Certificate{cert}}
 		// let's also create a custom address factory to ensure we always advertise the correct domain name
-		domainAddressFactory := func(addrs []ma.Multiaddr) []ma.Multiaddr {
+		addrsFactory = func(addrs []ma.Multiaddr) []ma.Multiaddr {
 			// Replace the IP part of the WSS address with our domain.
 			result := make([]ma.Multiaddr, 0, len(addrs))
 			for _, addr := range addrs {
@@ -461,22 +467,30 @@ func CreateNode(
 			}
 			return result
 		}
-		options = append(options,
-			libp2p.Transport(ws.New, ws.WithTLSConfig(tlsConfig)),
-			libp2p.AddrsFactory(domainAddressFactory),
-		)
+		options = append(options, libp2p.Transport(ws.New, ws.WithTLSConfig(tlsConfig)))
 		logger.Debugf("[GO]   - Instance %d: Loaded custom TLS certificate and key for WSS.\n", instanceIndex)
 	} else if cfg.TLS.AutoTLS {
 		// No certificates, create them automatically
-		options = append(options,
-			libp2p.Transport(ws.New, ws.WithTLSConfig(certManager.TLSConfig())),
-			libp2p.AddrsFactory(certManager.AddressFactory()),
-		)
+		options = append(options, libp2p.Transport(ws.New, ws.WithTLSConfig(certManager.TLSConfig())))
+		addrsFactory = certManager.AddressFactory()
 	} else {
 		// No certificates, use plain WS
 		logger.Debugf("[GO]   - Instance %d: No certificates found, setting up non-secure WebSocket.\n", instanceIndex)
 		options = append(options, libp2p.Transport(ws.New))
 	}
+
+	ni.iceConfig = cfg.WebRTC.ICEConfig
+	// The /webrtc transport itself needs the host, and is added below. With OnlyWSS there is none: its connections
+	// run on UDP.
+	useWebRTC := cfg.WebRTC.Enabled && !cfg.Network.OnlyWSS
+	if useWebRTC {
+		addrsFactory = libp2pwebrtc.AddrsFactory(addrsFactory)
+		// SwarmOpts replaces the whole list of the swarm options: any other one goes in this same call.
+		options = append(options, libp2p.SwarmOpts(
+			swarm.WithDialRanker(libp2pwebrtc.DialRanker(swarm.DefaultDialRanker)),
+		))
+	}
+	options = append(options, libp2p.AddrsFactory(addrsFactory))
 
 	// EnableRelay (the ability to *use* relays) is default, we can explicitly disable it if needed.
 	if !cfg.Relay.EnableClient {
@@ -542,6 +556,19 @@ func CreateNode(
 	}
 	ni.host = host
 	logger.Infof("[GO] ✅ Instance %d: Host created with ID: %s\n", instanceIndex, ni.host.ID())
+
+	// Before any outbound connection, for the same reason as the chat handler below.
+	if useWebRTC {
+		ni.webrtcTransport, err = libp2pwebrtc.New(ni.host, func(turn bool) pwebrtc.Configuration {
+			if turn {
+				return getWebRTCConfig(ni, WebRTCStageTURN)
+			}
+			return getWebRTCConfig(ni, WebRTCStageDirect)
+		})
+		if err != nil {
+			return C.CString(jsonErrorResponse(fmt.Sprintf("Instance %d: Failed to add the WebRTC transport", instanceIndex), err))
+		}
+	}
 
 	// Construct the libp2p ping service so the Session keep-alive (Python-side) can
 	// run /ipfs/ping/1.0.0 round-trips on demand. Registers the inbound handler too,
@@ -666,9 +693,6 @@ func CreateNode(
 
 	// --- WebRTC Signaling Handler ---
 	if cfg.WebRTC.Enabled {
-		if cfg.WebRTC.ICEConfig != nil {
-			ni.iceConfig = cfg.WebRTC.ICEConfig
-		}
 		setupWebRTCSignalHandler(ni)
 		autoUpgradeWebRTC(ni)
 		logger.Debugf("[GO] ✅ Instance %d: WebRTC signaling handler registered.\n", instanceIndex)

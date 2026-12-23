@@ -26,10 +26,10 @@ def _profile_factory(node_id: str, world_peer_id: str | None = None):
 
 
 def build_real_node(identity_dir: str, port: int = 0, listen_ip: str = "0.0.0.0",
-                    log_sub: str = "pub", node_id: str | None = None):
+                    log_sub: str = "pub", node_id: str | None = None, webrtc_enabled: bool = False):
     """A single-instance real node: (p2p, conn, sm_public).
 
-    Minimal transport: relay, probing and WebRTC off, ``knows_is_public=True``
+    Minimal transport: relay, probing and (unless asked) WebRTC off, ``knows_is_public=True``
     (forced public, no AutoNAT dance), logging untouched. Unlike
     ``session_runner._build_node``, which keeps the relay client and the default
     probe peers on, this builder makes no outbound boot connection at all."""
@@ -43,7 +43,7 @@ def build_real_node(identity_dir: str, port: int = 0, listen_ip: str = "0.0.0.0"
         identity_dir=identity_dir, port=port, ips=[listen_ip],
         enable_relay_client=False, enable_relay_service=False, use_broad_limits=False,
         is_isolated=False, knows_is_public=True, enable_tls=False,
-        probe_peers=[], webrtc_enabled=False, flood_sub=False,
+        probe_peers=[], webrtc_enabled=webrtc_enabled, flood_sub=False,
         log_sub=log_sub,
     )
     nid = node_id or ("test-" + p2p.peer_id[-5:])

@@ -16,6 +16,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/client"
 	"github.com/libp2p/go-msgio/pbio"
 	ma "github.com/multiformats/go-multiaddr"
@@ -48,7 +49,7 @@ func newTestHost(t *testing.T, opts ...libp2p.Option) host.Host {
 func newTestNode(t *testing.T) *testNode {
 	t.Helper()
 	n := &testNode{Host: newTestHost(t, libp2p.NoListenAddrs, libp2p.EnableRelay(),
-		libp2p.DialRanker(DialRanker))}
+		libp2p.SwarmOpts(swarm.WithDialRanker(DialRanker(swarm.DefaultDialRanker))))}
 	transport, err := New(n.Host, func(turn bool) webrtc.Configuration {
 		n.mu.Lock()
 		defer n.mu.Unlock()
@@ -405,4 +406,53 @@ func TestAttemptThatFails(t *testing.T) {
 			t.Fatalf("gave up after %s", took)
 		}
 	})
+}
+
+func TestDialRankerChangesOnlyTheBareWebRTC(t *testing.T) {
+	inner := func(addrs []ma.Multiaddr) []network.AddrDelay {
+		var ranked []network.AddrDelay
+		for i, a := range addrs {
+			ranked = append(ranked, network.AddrDelay{Addr: a, Delay: time.Duration(i+1) * time.Second})
+		}
+		return ranked
+	}
+	circuit := "/ip4/203.0.113.7/tcp/4001/p2p/12D3KooWGoN3kmx1sCCMkX31q4goWdv2HfCFMDCpxZAa1Harvkrb/p2p-circuit"
+	var got []time.Duration
+	for _, r := range DialRanker(inner)([]ma.Multiaddr{ma.StringCast(circuit), webrtcAddr, ma.StringCast(circuit + "/webrtc")}) {
+		got = append(got, r.Delay)
+	}
+	if want := []time.Duration{time.Second, 0, 3 * time.Second}; !slices.Equal(got, want) {
+		t.Errorf("delays %v, want %v", got, want)
+	}
+}
+
+func TestAddrsFactory(t *testing.T) {
+	const (
+		direct  = "/ip4/203.0.113.7/tcp/4001"
+		circuit = "/dns4/relay.test/tcp/443/tls/ws/p2p/12D3KooWGoN3kmx1sCCMkX31q4goWdv2HfCFMDCpxZAa1Harvkrb/p2p-circuit"
+	)
+	same := func(addrs []ma.Multiaddr) []ma.Multiaddr { return addrs }
+	for _, tc := range []struct {
+		name     string
+		inner    func([]ma.Multiaddr) []ma.Multiaddr
+		in, want []string
+	}{
+		{"a private node", same, []string{direct, "/webrtc", circuit}, []string{direct, circuit, circuit + "/webrtc"}},
+		{"the answer to a hole punch", same, []string{direct, "/webrtc"}, []string{direct}},
+		{"an inner factory that rewrites the circuit", func([]ma.Multiaddr) []ma.Multiaddr {
+			return []ma.Multiaddr{ma.StringCast(direct)}
+		}, []string{circuit}, []string{direct, circuit + "/webrtc"}},
+	} {
+		var in []ma.Multiaddr
+		for _, a := range tc.in {
+			in = append(in, ma.StringCast(a))
+		}
+		var got []string
+		for _, a := range AddrsFactory(tc.inner)(in) {
+			got = append(got, a.String())
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }

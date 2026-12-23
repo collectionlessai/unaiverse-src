@@ -56,3 +56,21 @@ def test_the_node_has_no_other_transport(real_nodes, monkeypatch):
     p2p, _, _ = real_nodes.node("alice")
     assert p2p.addresses
     assert all("/ws" in a for a in p2p.addresses), p2p.addresses
+
+
+@pytest.mark.p2p
+def test_the_node_has_no_webrtc_transport(real_nodes, monkeypatch):
+    """The connections of /webrtc run on UDP: with the flag the node makes none and answers no offer. A peer knows it
+    from the protocols that the node announces, among which there is no signalling."""
+    monkeypatch.setattr(Custom, "ENV_ONLY_WSS", False)
+    bob, _, _ = real_nodes.node("bob", webrtc_enabled=True)
+    carol, _, _ = real_nodes.node("carol")
+    monkeypatch.setattr(Custom, "ENV_ONLY_WSS", True)
+    alice, _, _ = real_nodes.node("alice", webrtc_enabled=True)
+
+    def signalling_of(node):
+        carol.connect_to([a for a in node.addresses if "/ws/" in a])
+        return carol.send_on_protocol(node.peer_id, "/webrtc-signaling/0.0.1", b"not an offer")
+
+    assert signalling_of(bob)
+    assert not signalling_of(alice)
