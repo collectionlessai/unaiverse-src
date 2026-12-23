@@ -321,6 +321,7 @@ type ExtendedPeerInfo struct {
 	ConnectedAt time.Time      `json:"connected_at"` // Timestamp when the connection was established.
 	Direction   string         `json:"direction"`    // Direction of the connection: "inbound" or "outbound".
 	Misc        int            `json:"misc"`         // Misc information (integer), custom usage
+	Path        string         `json:"path"`         // The best connection to the peer: a peerPath constant (filled by GetConnectedPeers).
 	Relayed     bool           `json:"relayed"`      // Whether the messages pass through a relay or a TURN server (filled by GetConnectedPeers).
 }
 

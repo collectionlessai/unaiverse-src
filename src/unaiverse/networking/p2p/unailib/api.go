@@ -1101,7 +1101,7 @@ func DisconnectFrom(
 // Returns:
 //   - *C.char: A JSON string containing a list of connected peers' information.
 //     Structure: `{"state":"Success", "message": [ExtendedPeerInfo, ...]}` or `{"state":"Error", "message":"..."}`.
-//     Each `ExtendedPeerInfo` object has `id`, `addrs`, `connected_at`, `direction`, `misc` and `relayed`.
+//     Each `ExtendedPeerInfo` object has `id`, `addrs`, `connected_at`, `direction`, `misc`, `path` and `relayed`.
 //   - IMPORTANT: The caller MUST free the returned C string using `FreeString`.
 //
 //export GetConnectedPeers
@@ -1129,6 +1129,7 @@ func GetConnectedPeers(
 
 	// The path of a peer changes while it is connected, so it is read now and outside the lock.
 	for i := range peersList {
+		peersList[i].Path = peerPath(ni, peersList[i].ID)
 		peersList[i].Relayed = isRelayed(ni, peersList[i].ID)
 	}
 

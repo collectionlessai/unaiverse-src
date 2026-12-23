@@ -1390,8 +1390,9 @@ class P2P:
 
         Returns:
             On success, a (possibly empty) list of dictionaries, each representing a
-            connected peer with keys like 'addr_info' (containing 'ID', 'Addrs'),
-            'connected_at', 'direction', and 'misc'. A real empty list means "zero peers".
+            connected peer with the keys 'id', 'addrs', 'connected_at', 'direction', 'misc',
+            'path' (the best connection: "direct", "turn" or "relay") and 'relayed' (whether the
+            messages pass through a relay or a TURN server). A real empty list means "zero peers".
 
             ``None`` on an FFI-LEVEL failure — a Go panic reported as ``state == "Error"``,
             a NULL/unparseable result pointer, or a marshalling exception — so such a
