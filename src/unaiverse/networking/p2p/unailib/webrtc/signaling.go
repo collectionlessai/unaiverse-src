@@ -13,7 +13,8 @@ import (
 
 //go:generate protoc --go_out=. --go_opt=paths=source_relative signaling.proto
 
-const signalingProtocol = "/webrtc-signaling/0.0.1"
+// SignalingProtocol is announced by the peers that can answer an offer.
+const SignalingProtocol = "/webrtc-signaling/0.0.1"
 
 // maxSignalingMessage bounds what a peer can make us allocate. An SDP is a few KiB.
 const maxSignalingMessage = 64 << 10
@@ -67,7 +68,7 @@ func signal(ctx context.Context, s network.Stream, pc *webrtc.PeerConnection, of
 		}
 		data, _ := json.Marshal(c.ToJSON())
 		if err := messages.send(SignalingMessage_ICE_CANDIDATE, string(data)); err != nil {
-			log.Debug("could not send an ICE candidate", "error", err)
+			log.Debug("could not send an ICE candidate", "error", err.Error())
 		}
 	})
 
@@ -97,7 +98,7 @@ func signal(ctx context.Context, s network.Stream, pc *webrtc.PeerConnection, of
 				continue
 			}
 			if err := pc.AddICECandidate(c); err != nil {
-				log.Debug("could not add an ICE candidate", "candidate", c.Candidate, "error", err)
+				log.Debug("could not add an ICE candidate", "candidate", c.Candidate, "error", err.Error())
 			}
 		}
 	}()

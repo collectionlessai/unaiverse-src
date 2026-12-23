@@ -171,6 +171,7 @@ class P2P:
                     'quic-transport': 'info',
                     'quicreuse': 'info',
                     'webtransport': 'info',
+                    'webrtc-transport': 'info',
                     'connmgr': 'info',
                     'dht': 'info',
 

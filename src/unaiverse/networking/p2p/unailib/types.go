@@ -37,6 +37,9 @@ const UnaiverseUserAgent = "unaiverse"
 // node it is talking to without reading it off the addresses the node publishes.
 const UnaiverseIdentifyAgent = UnaiverseUserAgent + "/go"
 
+// UnaiverseBrowserAgent is the name of the browser transport.
+const UnaiverseBrowserAgent = UnaiverseUserAgent + "/js"
+
 // P2PForgeLoggerName is the logger of the AutoTLS certificate manager, as p2p-forge names it.
 const P2PForgeLoggerName = "p2p-forge/client"
 const DisconnectionGracePeriod = 10 * time.Second
@@ -123,7 +126,7 @@ var (
 )
 
 // WebRTCUpgradeWait is how long the node that dialled a relay circuit waits, once the peer
-// is identified, before it offers a WebRTC DataChannel: the head start of the paths that
+// is identified, before it offers a WebRTC connection: the head start of the paths that
 // need no offer. Toward a Go peer that is the hole punching of the library (DCUtR), which
 // connects within a second or two when it can. Toward a browser it is the direct legs the
 // browser dials when it identifies us, bounded to 2 s. The wait is the same for both and
@@ -131,6 +134,11 @@ var (
 // comes after the offer was made is one more path and never a worse one. The 20 s once
 // given to DCUtR between two Go nodes passed in full every time they were measured.
 const WebRTCUpgradeWait = 3 * time.Second
+
+// WebRTCOppositeOfferWait is how long after the identification the side that did not make the
+// first offer makes its own, if the peer is still relayed. The first one has ended by then
+// (WebRTCUpgradeWait and WebRTCDirectStageTimeout). The browser waits as long.
+const WebRTCOppositeOfferWait = 10 * time.Second
 
 // PeerConnectionTimeout is the timeout for a single outbound connection attempt to a peer.
 const PeerConnectionTimeout = 30 * time.Second

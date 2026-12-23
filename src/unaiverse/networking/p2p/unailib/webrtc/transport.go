@@ -48,7 +48,7 @@ func New(h host.Host, iceConfig func(turn bool) webrtc.Configuration) (*Transpor
 	if err := h.Network().Listen(webrtcAddr); err != nil {
 		return nil, err
 	}
-	h.SetStreamHandler(signalingProtocol, t.handleOffer)
+	h.SetStreamHandler(SignalingProtocol, t.handleOffer)
 	return t, nil
 }
 
@@ -59,6 +59,8 @@ func (t *Transport) Connect(ctx context.Context, p peer.ID, turn bool) error {
 		t.turn.Store(p, true)
 		defer t.turn.Delete(p)
 	}
+	// The host leaves the address in the peerstore, where a hole punch would find it and make an offer of its own.
+	defer t.host.Peerstore().SetAddr(p, webrtcAddr, 0)
 	// Without ForceDirectDial the relayed connection would be enough for the host.
 	ctx = network.WithForceDirectDial(ctx, "webrtc")
 	return t.host.Connect(ctx, peer.AddrInfo{ID: p, Addrs: []ma.Multiaddr{webrtcAddr}})
@@ -116,7 +118,7 @@ func (t *Transport) CanDial(a ma.Multiaddr) bool { return a.Equal(webrtcAddr) }
 func (t *Transport) Dial(ctx context.Context, _ ma.Multiaddr, p peer.ID) (tpt.CapableConn, error) {
 	// Without NoDial the host would wait for the dial of p in progress, which is this one.
 	sctx := network.WithNoDial(network.WithAllowLimitedConn(ctx, "webrtc signalling"), "webrtc signalling")
-	s, err := t.host.NewStream(sctx, p, signalingProtocol)
+	s, err := t.host.NewStream(sctx, p, SignalingProtocol)
 	if err != nil {
 		return nil, fmt.Errorf("could not open the signalling stream: %w", err)
 	}
@@ -136,7 +138,7 @@ func (t *Transport) handleOffer(s network.Stream) {
 	defer cancel()
 	c, err := t.upgrade(ctx, s, network.DirInbound, t.iceConfig(false))
 	if err != nil {
-		log.Debug("the offer of a peer gave no connection", "peer", s.Conn().RemotePeer(), "error", err)
+		log.Debug("the offer of a peer gave no connection", "peer", s.Conn().RemotePeer(), "error", err.Error())
 		return
 	}
 	select {
@@ -186,6 +188,7 @@ func (t *Transport) upgrade(ctx context.Context, s network.Stream, dir network.D
 		if ctx.Err() != nil {
 			err = ctx.Err() // the error of s is only our own reset
 		}
+		log.Info("no WebRTC connection", "peer", remote, "direction", dir.String(), "error", err.Error(), "pairs", candidatePairs(pc))
 		return nil, fmt.Errorf("signalling: %w", err)
 	}
 
@@ -209,7 +212,25 @@ func (t *Transport) upgrade(ctx context.Context, s network.Stream, dir network.D
 	if err != nil {
 		return nil, err
 	}
+	log.Info("new WebRTC connection", "peer", remote, "direction", dir.String(), "pair", pair.String())
 	return c, nil
+}
+
+// candidatePairs describes the paths that pc has tried, with the state of each.
+func candidatePairs(pc *webrtc.PeerConnection) []string {
+	stats := pc.GetStats()
+	candidate := func(id string) string {
+		c, _ := stats[id].(webrtc.ICECandidateStats)
+		return fmt.Sprintf("%s %s:%d", c.CandidateType, c.IP, c.Port)
+	}
+	var pairs []string
+	for _, s := range stats {
+		if pair, ok := s.(webrtc.ICECandidatePairStats); ok {
+			pairs = append(pairs, fmt.Sprintf("%s -> %s %s", candidate(pair.LocalCandidateID),
+				candidate(pair.RemoteCandidateID), pair.State))
+		}
+	}
+	return pairs
 }
 
 // candidateAddr gives the address of one end of the connection. A /p2p-circuit in it would make the connection a

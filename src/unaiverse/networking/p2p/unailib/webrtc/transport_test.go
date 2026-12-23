@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/gologshim"
 	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/client"
 	"github.com/libp2p/go-msgio/pbio"
@@ -214,7 +217,7 @@ func TestMessagesOfTheOfferer(t *testing.T) {
 	relayLink(t, offerer, target)
 
 	messages := make(chan *SignalingMessage, 2)
-	target.SetStreamHandler(signalingProtocol, func(s network.Stream) {
+	target.SetStreamHandler(SignalingProtocol, func(s network.Stream) {
 		defer s.Reset()
 		r := pbio.NewDelimitedReader(s, maxSignalingMessage)
 		for range 2 {
@@ -285,7 +288,7 @@ func TestPeerWithNoCandidate(t *testing.T) {
 	}
 	pc := w.PeerConnection
 	defer pc.Close()
-	target.SetStreamHandler(signalingProtocol, func(s network.Stream) {
+	target.SetStreamHandler(SignalingProtocol, func(s network.Stream) {
 		messages := signalingStream{r: pbio.NewDelimitedReader(s, maxSignalingMessage), w: pbio.NewDelimitedWriter(s)}
 		if answer(pc, messages) != nil {
 			return
@@ -329,7 +332,7 @@ func TestAttemptThatFails(t *testing.T) {
 		offerer, target := newTestNode(t), newTestNode(t)
 		relayLink(t, offerer, target)
 		ended := make(chan error, 1)
-		target.SetStreamHandler(signalingProtocol, func(s network.Stream) {
+		target.SetStreamHandler(SignalingProtocol, func(s network.Stream) {
 			_, err := io.Copy(io.Discard, s)
 			ended <- err
 		})
@@ -341,6 +344,9 @@ func TestAttemptThatFails(t *testing.T) {
 		}
 		if took := time.Since(start); took > 2*time.Second {
 			t.Fatalf("gave up after %s", took)
+		}
+		if addrs := offerer.Peerstore().Addrs(target.ID()); slices.ContainsFunc(addrs, webrtcAddr.Equal) {
+			t.Errorf("another dial of the peer would make an offer: it has %v", addrs)
 		}
 		select {
 		case err := <-ended:
@@ -358,7 +364,7 @@ func TestAttemptThatFails(t *testing.T) {
 		relayLink(t, offerer, target)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		s, err := offerer.NewStream(network.WithAllowLimitedConn(ctx, "test"), target.ID(), signalingProtocol)
+		s, err := offerer.NewStream(network.WithAllowLimitedConn(ctx, "test"), target.ID(), SignalingProtocol)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -406,6 +412,54 @@ func TestAttemptThatFails(t *testing.T) {
 			t.Fatalf("gave up after %s", took)
 		}
 	})
+}
+
+// testLog keeps the lines of the package.
+var testLog lockedBuffer
+
+func init() { gologshim.SetDefaultHandler(slog.NewTextHandler(&testLog, nil)) }
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Which paths were tried, and how far each one went, is all there is to understand why an attempt failed.
+func TestAttemptThatFailsLogsItsCandidatePairs(t *testing.T) {
+	offerer, target := newTestNode(t), newTestNode(t)
+	relayLink(t, offerer, target)
+	w, err := newWebRTCConnection(&network.NullScope{}, webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.PeerConnection.Close()
+	target.SetStreamHandler(SignalingProtocol, func(s network.Stream) {
+		messages := signalingStream{r: pbio.NewDelimitedReader(s, maxSignalingMessage), w: pbio.NewDelimitedWriter(s)}
+		if answer(w.PeerConnection, messages) == nil {
+			messages.send(SignalingMessage_ICE_CANDIDATE,
+				`{"candidate":"candidate:1 1 udp 2130706431 192.0.2.1 5000 typ host","sdpMid":"0","sdpMLineIndex":0}`)
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := offerer.transport.Connect(ctx, target.ID(), false); err == nil {
+		t.Fatal("connected to an address that does not answer")
+	}
+	line := regexp.MustCompile(`no WebRTC connection.* peer=` + target.ID().String() +
+		`.* error=".+" pairs=.*host [0-9a-f.:]+ -> host 192\.0\.2\.1:5000 in-progress`)
+	waitFor(t, "line with the pairs", 2*time.Second, func() bool { return line.MatchString(testLog.String()) })
 }
 
 func TestDialRankerChangesOnlyTheBareWebRTC(t *testing.T) {

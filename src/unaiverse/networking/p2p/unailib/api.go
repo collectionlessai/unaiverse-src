@@ -694,8 +694,12 @@ func CreateNode(
 	// --- WebRTC Signaling Handler ---
 	if cfg.WebRTC.Enabled {
 		setupWebRTCSignalHandler(ni)
-		autoUpgradeWebRTC(ni)
 		logger.Debugf("[GO] ✅ Instance %d: WebRTC signaling handler registered.\n", instanceIndex)
+	}
+	if ni.webrtcTransport != nil {
+		if err := upgradeRelayedPeers(ni, ni.webrtcTransport.Connect); err != nil {
+			return C.CString(jsonErrorResponse(fmt.Sprintf("Instance %d: Failed to watch for relayed peers", instanceIndex), err))
+		}
 	}
 
 	// --- Get Final Addresses ---
