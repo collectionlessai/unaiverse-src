@@ -103,7 +103,8 @@ class Node:
                  talk_to_relay_based_nodes: bool = True,
                  run_hook: Callable[['Node'], None] | None = None,
                  send_stats_every: float = 30.,
-                 save_checkpoint_every: float = -1.) -> None:
+                 save_checkpoint_every: float = -1.,
+                 ask_receipts: bool = False) -> None:
         """Initializes a new instance of the Node class.
 
         Args:
@@ -132,6 +133,8 @@ class Node:
             run_hook: A function taking the Node instance as argument, called every cycle.
             send_stats_every: Send the stats update to the world every N seconds.
             save_checkpoint_every: Time interval in seconds to save the hosted entity's state to disk (< 0 not to save).
+            ask_receipts: Ask the other nodes for a receipt of each direct stream sample they accept from this node
+                (see the on_sample_receipt hook of the agent).
         """
 
         # Creating the basic objects/setting the basic references
@@ -431,6 +434,9 @@ class Node:
             raise P2PError("P2P node creation did not complete, but no exception was caught.")
         if p2p_u.peer_id is None or p2p_w.peer_id is None:
             raise P2PError("P2P node creation did not correctly complete.")
+
+        # The HELLO of every Session tells the peer whether this node wants receipts
+        p2p_u.asks_receipts = p2p_w.asks_receipts = ask_receipts
 
         # Get first node token. This is the first root call that can succeed: it is the
         # only one that bootstraps on the account key (see _request_node_token), while
@@ -2671,14 +2677,15 @@ class Node:
             except Exception as e:
                 log.error(f"Deferred operation on the hosted entity failed: {e}")
 
-    def __apply_stream_sample(self, msg: Msg, interact_mode: bool) -> None:
-        """Hands a received stream sample to the hosted agent, and prints it in interactive mode.
+    async def __apply_stream_sample(self, msg: Msg, interact_mode: bool) -> None:
+        """Hands a received stream sample to the hosted agent, and prints it in interactive mode (async).
 
         Args:
             msg: The STREAM_SAMPLE message.
             interact_mode: True in interactive mode (text is printed, images are saved).
         """
         added_data = self.agent.get_stream_sample(net_hash=msg.channel, sample_dict=msg.content)
+        await self.agent.send_sample_receipt(msg.sender, msg.channel, msg.content, added_data)
 
         # Printing messages to screen, if needed (useful when chatting with lone wolves)
         if interact_mode:
@@ -2869,10 +2876,22 @@ class Node:
 
                 if self.node_type is Node.AGENT:  # Handling the received samples
                     assert self.agent is not None
-                    self.__apply_stream_sample(msg, interact_mode)
+                    await self.__apply_stream_sample(msg, interact_mode)
                 elif self.node_type is Node.WORLD:
                     log.error("Unexpected stream samples received by this world node, sent by: " + msg.sender)
                     await self.purge(msg.sender, reason=LOCAL_ERROR)
+
+            # (F2) got the receipt of stream samples sent by the hosted agent
+            elif msg.content_type == Msg.STREAM_SAMPLE_RECEIPT:
+                log.misc("Received the receipt of a stream sample...")
+
+                if self.node_type is Node.AGENT:
+
+                    # The hook runs at the tick boundary, never inside an action of the agent
+                    async def _receipt(_sender: str = msg.sender, _content: dict = msg.content) -> None:
+                        """Runs the hook of the hosted agent (async)."""
+                        await self.agent.on_sample_receipt(_sender, _content)
+                    await self._agent_op_for_message(msg, _receipt)
 
             # (G) got interaction request (new-style, replaces ACTION_REQUEST for new agents)
             elif msg.content_type == Msg.INTERACTION:

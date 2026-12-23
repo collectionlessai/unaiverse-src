@@ -31,6 +31,7 @@ SESSION_CONTROL_PROTOCOL = "/unaiverse/session/control/1.0.0"
 CAP_CHUNKED_FRAMES = 1 << 0  # Chat messages larger than the chunk size, as chunked frames on the same stream
 CAP_FILE_STREAM = 1 << 1  # FILE data streamed from disk in chunks
 CAP_STOP_SENDING = 1 << 2  # Takes STOP_SENDING: stops sending a large message that its receiver no longer wants
+CAP_SAMPLE_RECEIPT = 1 << 3  # Wants a receipt for each direct stream sample that the peer accepts
 
 SESSION_PROTOCOL_IDS = frozenset({
     SESSION_HELLO_PROTOCOL,

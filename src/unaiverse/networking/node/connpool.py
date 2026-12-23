@@ -26,7 +26,7 @@ from unaiverse.networking.node.tokens import TokenVerifier
 from unaiverse.networking.session.session_manager import SessionManager
 from unaiverse.networking.session.session import SessionState, SessionEventType, PeerRelation
 from unaiverse.networking.session.sess_msg import (SessionInbound, WORLD_HANDOFF_COMPLETE, WORLD_DISENGAGEMENT,
-                                                   reason_name)
+                                                   CAP_SAMPLE_RECEIPT, reason_name)
 
 # sess_msg.py (the session layer's leaf module) is the single source of truth for the
 # session-protocol value objects. The inbound codec itself (pop + decode) now lives in
@@ -895,6 +895,19 @@ class NodeConn:
         if sess is None:
             return False
         return await sess.send_stop_sending(seq)
+
+    def wants_receipts(self, peer_id: str) -> bool:
+        """Tells whether a peer asked, in its HELLO, for a receipt of the stream samples it sends to this node.
+
+        Args:
+            peer_id: The peer.
+
+        Returns:
+            True when its HELLO said CAP_SAMPLE_RECEIPT.
+        """
+        sm = self._sm_of(peer_id)
+        sess = sm.get_session(peer_id) if sm is not None else None
+        return sess is not None and bool(sess.peer_capabilities & CAP_SAMPLE_RECEIPT)
 
     async def subscribe(self, peer_id: str, channel: str, default_p2p_name: str | None = None) -> bool:
         """Subscribes to a topic/channel on a P2P network (async).

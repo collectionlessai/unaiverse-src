@@ -41,6 +41,7 @@ class Msg:
     PROFILE = "profile"
     ADDRESS_UPDATE = "address_update"
     STREAM_SAMPLE = "stream_sample"
+    STREAM_SAMPLE_RECEIPT = "stream_sample_receipt"  # receiver -> sender, only if the sender asked for it
     ROLE_SUGGESTION = "role_suggestion"
     INTERACTION = "interaction"
     INTERACTION_STATUS = "interaction_status"
@@ -58,7 +59,7 @@ class Msg:
 
     # Collections
     CONTENT_TYPES = {PROFILE, ADDRESS_UPDATE,
-                     STREAM_SAMPLE, ROLE_SUGGESTION, HSM, MISC, GET_CV_FROM_ROOT,
+                     STREAM_SAMPLE, STREAM_SAMPLE_RECEIPT, ROLE_SUGGESTION, HSM, MISC, GET_CV_FROM_ROOT,
                      BADGE_SUGGESTIONS, INSPECT_ON, INSPECT_CMD, WORLD_AGENTS_LIST, CONSOLE_AND_BEHAV_STATUS,
                      STATS_UPDATE, STATS_REQUEST, STATS_RESPONSE, INTERACTION, INTERACTION_STATUS}
 
