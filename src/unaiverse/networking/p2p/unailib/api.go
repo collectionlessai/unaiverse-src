@@ -28,6 +28,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
+	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	rc "github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
 	ping "github.com/libp2p/go-libp2p/p2p/protocol/ping"
 	quic "github.com/libp2p/go-libp2p/p2p/transport/quic"
@@ -477,6 +478,9 @@ func CreateNode(
 		logger.Debugf("[GO]   - Instance %d: No certificates found, setting up non-secure WebSocket.\n", instanceIndex)
 		options = append(options, libp2p.Transport(ws.New))
 	}
+
+	// Every option of the swarm goes in this call: a second SwarmOpts would replace it with no error.
+	options = append(options, libp2p.SwarmOpts(swarm.WithDialRanker(rankDefaultRelaysLast)))
 
 	// EnableRelay (the ability to *use* relays) is default, we can explicitly disable it if needed.
 	if !cfg.Relay.EnableClient {
