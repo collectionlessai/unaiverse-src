@@ -28,8 +28,9 @@ class InspectorEvents:
     entries. A status that is lost on the way shows in the inspector as a gap in the ids.
 
     An action that fails again and again in the same way (an idle agent tries "process" at every tick) gives one
-    action_end entry with "count" and "t_last" instead of a pair of entries per attempt. Each action of each
-    machine has its own run, since an idle machine tries its actions in turn and an agent in a world ticks two machines.
+    action_end entry with "count" and "t_last" instead of a pair of entries per attempt. A failure with another cause
+    ("reason") starts a new entry. Each action of each machine has its own run, since an idle machine tries its actions
+    in turn and an agent in a world ticks two machines.
     Any other entry (a log line, a message, a transition) ends every run so that it stays visible in its place. A
     counted entry that a status already took travels again with the same id and the inspector updates its row.
 
@@ -227,7 +228,10 @@ class InspectorEvents:
         self.failure_reason = None
         key = (machine_name, fields['action'])
         held = self.held_starts.pop(machine_name, None)
-        if held is not None and fields['outcome'] == "failed":
+
+        # Another cause starts a new run, so that the count of an entry holds only the failures with its cause
+        if (held is not None and fields['outcome'] == "failed" and
+                fields.get('reason') == self.failures[key].get('reason')):
             entry = self.failures[key]
             entry['count'] = entry.get('count', 1) + 1
             entry['t_last'] = clock.get_time()

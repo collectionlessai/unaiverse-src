@@ -205,9 +205,11 @@ def test_a_request_and_its_answer_leave_every_kind_of_entry(harness_clock):
     assert ("ready", "generated") in moves
 
 
-def _attempt(events, machine, action, outcome="failed"):
+def _attempt(events, machine, action, outcome="failed", reason=None):
     """One attempt of an action, as act_transitions() reports it."""
     events.add_action("action_start", machine, action, state="ready", to="next", requester="system")
+    if reason is not None:
+        events.note_failure(reason)
     events.add_action("action_end", machine, action, outcome=outcome)
 
 
@@ -319,6 +321,22 @@ def test_a_failed_action_carries_the_cause_that_was_noted_for_it(harness_clock):
     events.add("log", ch="USER", msg="next")
     _attempt(events, machine, send)
     assert "reason" not in events.entries[-1]
+
+
+def test_a_different_cause_starts_a_new_run_of_failures(harness_clock):
+    """One failure without a cause and two timeouts are two rows: each count holds the failures with that cause."""
+    from types import SimpleNamespace
+    machine = SimpleNamespace(agent=SimpleNamespace())
+    send = SimpleNamespace(id=3, name="send")
+    events = InspectorEvents()
+    events.start()
+
+    _attempt(events, machine, send)
+    _attempt(events, machine, send, reason="timeout")
+    _attempt(events, machine, send, reason="timeout")
+    assert [(e["kind"], e.get("reason"), e.get("count")) for e in events.entries] == [
+        ("action_start", None, None), ("action_end", None, None),
+        ("action_start", None, None), ("action_end", "timeout", 2)]
 
 
 def test_the_end_of_an_interaction_says_why_in_short(harness_clock):
