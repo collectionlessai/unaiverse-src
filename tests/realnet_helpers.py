@@ -26,11 +26,12 @@ def _profile_factory(node_id: str, world_peer_id: str | None = None):
 
 
 def build_real_node(identity_dir: str, port: int = 0, listen_ip: str = "0.0.0.0",
-                    log_sub: str = "pub", node_id: str | None = None, webrtc_enabled: bool = False):
+                    log_sub: str = "pub", node_id: str | None = None, **options):
     """A single-instance real node: (p2p, conn, sm_public).
 
-    Minimal transport: relay, probing and (unless asked) WebRTC off, ``knows_is_public=True``
-    (forced public, no AutoNAT dance), logging untouched. Unlike
+    Minimal transport: relay, probing and WebRTC off, ``knows_is_public=True``
+    (forced public, no AutoNAT dance), logging untouched. ``options`` are arguments
+    of ``P2P`` that replace these values. Unlike
     ``session_runner._build_node``, which keeps the relay client and the default
     probe peers on, this builder makes no outbound boot connection at all."""
     from unaiverse.networking.p2p.p2p import P2P
@@ -39,13 +40,12 @@ def build_real_node(identity_dir: str, port: int = 0, listen_ip: str = "0.0.0.0"
     if not getattr(P2P, "_library_initialized", False):
         P2P.setup_library()
 
-    p2p = P2P(
-        identity_dir=identity_dir, port=port, ips=[listen_ip],
+    defaults = dict(
         enable_relay_client=False, enable_relay_service=False, use_broad_limits=False,
         is_isolated=False, knows_is_public=True, enable_tls=False,
-        probe_peers=[], webrtc_enabled=webrtc_enabled, flood_sub=False,
-        log_sub=log_sub,
+        probe_peers=[], webrtc_enabled=False, flood_sub=False,
     )
+    p2p = P2P(identity_dir=identity_dir, port=port, ips=[listen_ip], log_sub=log_sub, **(defaults | options))
     nid = node_id or ("test-" + p2p.peer_id[-5:])
     # Single P2P for both pools as an economy: this builder returns only sm_public and
     # its callers exercise the public network alone, so the same instance on both sides
