@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/event"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
@@ -17,6 +18,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/p2p/host/eventbus"
 	ma "github.com/multiformats/go-multiaddr"
+	pwebrtc "github.com/pion/webrtc/v4"
 
 	libp2pwebrtc "unailib/webrtc"
 )
@@ -209,5 +211,68 @@ func (u *upgradeTest) identify(pid peer.ID, agent string, protocols ...protocol.
 	defer emitter.Close()
 	if err := emitter.Emit(event.EvtPeerIdentificationCompleted{Peer: pid, AgentVersion: agent, Protocols: protocols}); err != nil {
 		u.t.Fatal(err)
+	}
+}
+
+// newRelayedNode is a node that a peer reaches only through a relay, with the transport and the service of the upgrade.
+func newRelayedNode(t *testing.T) *NodeInstance {
+	t.Helper()
+	ni := newChatNode(t, libp2p.NoListenAddrs, libp2p.EnableRelay())
+	ni.disconnectionTimers = make(map[peer.ID]context.CancelFunc)
+	ni.webrtcConnections = make(map[peer.ID]*WebRTCConn)
+	setupNotifiers(ni)
+	transport, err := libp2pwebrtc.New(ni.host, func(bool) pwebrtc.Configuration { return pwebrtc.Configuration{} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := upgradeRelayedPeers(ni, transport.Connect); err != nil {
+		t.Fatal(err)
+	}
+	return ni
+}
+
+// The chat stream and the Session of two peers begin on the circuit. After the upgrade they go on the new connection, in
+// the two directions and with no message lost or out of order, and they do not need the relay any more.
+func TestChatAndSessionLeaveTheCircuitAfterTheUpgrade(t *testing.T) {
+	for name, limited := range map[string]bool{"an infrastructure relay": true, "a world host": false} {
+		t.Run(name, func(t *testing.T) {
+			useSessionTestSettings(t, 8<<20)
+			relay := newChatRelay(t, limited)
+			a, b := newRelayedNode(t), newRelayedNode(t)
+			relayedLink(t, relay, a.host, b.host)
+
+			var sent []string
+			talk := func(text string, wantRank int) {
+				t.Helper()
+				sent = append(sent, text)
+				for _, way := range [][2]*NodeInstance{{a, b}, {b, a}} {
+					from, to := way[0], way[1]
+					sendChat(t, from, to.host.ID(), chatTestChannel, text)
+					waitQueued(t, to, chatTestChannel, sent...)
+					if got := chatEntry(from, to.host.ID()).rank; got != wantRank {
+						t.Errorf("chat %q on a %s connection, want %s", text, connRankName(got), connRankName(wantRank))
+					}
+					if err := sendSessionFrame(from, to.host.ID(), SessionControlProtocol, []byte(text)); err != nil {
+						t.Fatalf("Session frame %q: %v", text, err)
+					}
+					waitQueued(t, to, SessionControlProtocol, sent...)
+					arrivedOn, _ := to.sessionConns.Load(from.host.ID())
+					if got := connRank(arrivedOn.(network.Conn)); got != wantRank {
+						t.Errorf("Session frame %q on a %s connection, want %s", text, connRankName(got), connRankName(wantRank))
+					}
+				}
+			}
+
+			talk("on the circuit", bestConnRank(a, b.host.ID()))
+			waitUntil(t, "the upgrade on the two sides", func() bool {
+				return bestConnRank(a, b.host.ID()) == connRankDirect && bestConnRank(b, a.host.ID()) == connRankDirect
+			})
+			talk("after the upgrade", connRankDirect)
+			relay.Close()
+			waitUntil(t, "the end of the circuit", func() bool {
+				return len(a.host.Network().ConnsToPeer(b.host.ID())) == 1 && len(b.host.Network().ConnsToPeer(a.host.ID())) == 1
+			})
+			talk("without the relay", connRankDirect)
+		})
 	}
 }
