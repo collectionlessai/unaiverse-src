@@ -111,6 +111,7 @@ class P2P:
     supports_file_stream = False  # True when Go streams FILE data from disk (file messages; Phase 6.5)
     accepts_file_stream = False  # True when this node also takes them (Custom.ACCEPT_FILES): CAP_FILE_STREAM
     supports_stop_sending = False  # True when Go stops one message its receiver no longer wants: CAP_STOP_SENDING
+    asks_receipts = False  # True when the node was created with ask_receipts: CAP_SAMPLE_RECEIPT
     _initialize_lock = threading.Lock()
     _instance_ids = [False, ] * _MAX_INSTANCES
     _instance_lock = threading.Lock()

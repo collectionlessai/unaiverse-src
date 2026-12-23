@@ -171,6 +171,7 @@ class InProcNodeConn:
         self._world_node_peer_id: str | None = None
         self.addresses_set: list[tuple[str, list]] = []
         self.closed_sessions: list[tuple[str, int]] = []
+        self.peers_wanting_receipts: set[str] = set()
 
         switchboard.register(self)
 
@@ -183,6 +184,10 @@ class InProcNodeConn:
 
     def request_keepalive_probe(self, peer_id: str) -> None:
         """No keep-alive in process: nothing to probe."""
+
+    def wants_receipts(self, peer_id: str) -> bool:
+        """No HELLO in process: a test lists here the peers that asked for receipts."""
+        return peer_id in self.peers_wanting_receipts
 
     # Egress (async)
 

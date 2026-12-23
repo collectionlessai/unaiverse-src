@@ -21,6 +21,7 @@ from enum import Enum
 from unaiverse.utils.logger import log
 from dataclasses import dataclass, field
 from typing import Any, Callable, Awaitable, TYPE_CHECKING
+from unaiverse.networking.session.sess_msg import CAP_SAMPLE_RECEIPT
 from unaiverse.networking.session.sess_msg import GRACEFUL_SHUTDOWN, SESSION_UNKNOWN, TOKEN_EXPIRED
 from unaiverse.networking.session.sess_msg import OK, VERSION_UNSUPPORTED, NOT_AUTHORIZED, LOCAL_ERROR
 from unaiverse.networking.session.sess_msg import CAP_CHUNKED_FRAMES, CAP_FILE_STREAM, CAP_STOP_SENDING
@@ -2033,12 +2034,15 @@ class Session:
 
         CAP_STOP_SENDING says that this end stops sending a message when its receiver asks (STOP_SENDING).
 
+        CAP_SAMPLE_RECEIPT says that this end wants to know which of its stream samples the peer accepted.
+
         Returns:
             The CAP_* bits.
         """
         caps = CAP_CHUNKED_FRAMES if getattr(self.p2p, "supports_chunked_frames", False) else 0
         caps |= CAP_FILE_STREAM if getattr(self.p2p, "accepts_file_stream", False) else 0
-        return caps | (CAP_STOP_SENDING if getattr(self.p2p, "supports_stop_sending", False) else 0)
+        caps |= CAP_STOP_SENDING if getattr(self.p2p, "supports_stop_sending", False) else 0
+        return caps | (CAP_SAMPLE_RECEIPT if getattr(self.p2p, "asks_receipts", False) else 0)
 
     async def _send_payload(self, protocol_id: str, msg: SessMsg) -> bool:
         """Sends a Session message to the peer on the given protocol (async).

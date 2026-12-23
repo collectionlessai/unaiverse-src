@@ -216,7 +216,11 @@ class Action:
                     for stream in self.system_interaction.owned_streams.values():
                         last_data = stream.get(uuid=Custom.SYSTEM_INTERACTION_UUID)
                         if last_data is not None:
-                            stream.set(last_data, uuid=self.system_interaction.uuid)
+                            tag = stream.get_tag(Custom.SYSTEM_INTERACTION_UUID)
+                            copied = stream.set(last_data, uuid=self.system_interaction.uuid)
+                            if copied is not None:
+                                self.agent.on_sample_copied(Custom.SYSTEM_INTERACTION_UUID, tag,
+                                                            self.system_interaction.uuid, copied.data_tag)
             else:
                 log.error(f"Calling action {self.name}: register_lazy failed, falling back to dummy")
 
@@ -270,8 +274,9 @@ class Action:
         # We start with  interaction.__step = -1, that here will become 0 - it will be run in the following code
         interaction.inc_step_idx()
 
-        # Calling the method here
-        ret = await self.__fcn(**actual_args)
+        # Calling the method here, on the current agent (joining or leaving a world replaces the agent). The method is
+        # still the one the action was created with: what a world overrides does not change the public behavior
+        ret = await self.__fcn.__func__(self.agent, **actual_args)
 
         # If action failed, be sure to reduce the step counter (only if it was actually incremented)
         if not ret:

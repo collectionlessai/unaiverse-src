@@ -2213,6 +2213,25 @@ class AgentBasics:
         assert self.behav is not None
         return self.behav.is_enabled()
 
+    async def send_sample_receipt(self, peer_id: str, net_hash: str, sample_dict: dict[str, dict],
+                                  accepted: list[tuple[str, str]]) -> None:
+        """Tells a peer which stream samples of its message were accepted, if it asked for receipts (async).
+
+        Args:
+            peer_id: The peer that sent the samples.
+            net_hash: The network hash (channel) they came from; a pubsub one gets no receipt.
+            sample_dict: The received samples, as given to get_stream_sample.
+            accepted: What get_stream_sample returned for them.
+        """
+        if (not accepted or DataProps.is_pubsub_from_net_hash(net_hash) or
+                not self.node_conn.wants_receipts(peer_id)):
+            return
+        receipt = {}
+        for user_hash, uuid in accepted:
+            name = DataProps.name_from_user_hash(user_hash)
+            receipt[name] = {'data_uuid': uuid, 'data_tag': sample_dict[name]['data_tag']}
+        await self.node_conn.send(peer_id, channel_trail=None, content_type=Msg.STREAM_SAMPLE_RECEIPT, content=receipt)
+
     def get_stream_sample(self, net_hash: str,
                           sample_dict: dict[str, dict[str, torch.Tensor | None | int | str]]) \
             -> list[tuple[str, str]]:
@@ -3402,6 +3421,44 @@ class AgentBasics:
         """
         pass
 
+    def on_input_read(self, uuid: str, data_tag: int) -> None:
+        """Reacts to the processor taking its input: override it in an agent. The default does nothing.
+
+        In the browser the node sets this hook on the agent itself, for the marks of the chat.
+
+        Args:
+            uuid: The UUID of the interaction the input belongs to.
+            data_tag: The tag of the input (the output of the processor gets the same UUID and tag).
+        """
+        pass
+
+    def on_sample_copied(self, from_uuid: str, from_tag: int, to_uuid: str, to_tag: int) -> None:
+        """Reacts to a sample being copied under the UUID of a new interaction, which is how it leaves: override it in
+        an agent. The default does nothing.
+
+        In the browser the node sets this hook on the agent itself, for the marks of the chat.
+
+        Args:
+            from_uuid: The UUID the sample had.
+            from_tag: The tag the sample had.
+            to_uuid: The UUID of its copy.
+            to_tag: The tag of its copy.
+        """
+        pass
+
+    async def on_sample_receipt(self, peer_id: str, receipt: dict[str, dict[str, int | str]]) -> None:
+        """Reacts to the receipt of a stream sample that this agent sent: override it in an agent (async).
+
+        It comes only to a node created with ask_receipts=True, and only for the direct samples (not pubsub) accepted
+        by a peer that knows the receipts. A missing receipt does not say that the sample is lost, and nothing is sent
+        again. The default does nothing.
+
+        Args:
+            peer_id: The peer that accepted the sample.
+            receipt: For the name of each accepted stream, the 'data_uuid' and 'data_tag' of its sample.
+        """
+        pass
+
     async def on_transfer_progress(self, peer_id: str, direction: str, seq: int, done: int, total: int,
                                    files: list[str], reason: str | None) -> None:
         """Reacts to the progress of a message larger than a chunk (a chunked message, or a file message): override
@@ -3600,7 +3657,11 @@ class AgentBasics:
                 for stream in interaction.owned_streams.values():
                     last_stream_data = stream.get(uuid=Custom.SYSTEM_INTERACTION_UUID)
                     if last_stream_data is not None:
-                        stream.set(last_stream_data, uuid=interaction.uuid)
+                        tag = stream.get_tag(Custom.SYSTEM_INTERACTION_UUID)
+                        copied = stream.set(last_stream_data, uuid=interaction.uuid)
+                        if copied is not None:
+                            self.on_sample_copied(Custom.SYSTEM_INTERACTION_UUID, tag, interaction.uuid,
+                                                  copied.data_tag)
 
             self.last_sent_interaction = interaction
             return interaction

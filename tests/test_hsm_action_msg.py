@@ -116,3 +116,29 @@ async def _test_a_self_loop_that_succeeds_prints_its_message_at_every_run(printe
     for _ in range(3):
         await hsm.act()
     assert printed.count("Tick") == 3
+
+
+def test_an_action_runs_on_the_agent_that_replaced_the_first_one():
+    """Leaving a world replaces the agent (set_actionable): the actions of the machine must run on the new one."""
+    old_agent, new_agent = _Agent(), _Agent()
+    hsm = _machine(old_agent)
+    hsm.set_actionable(new_agent)
+
+    new_agent.connected = True  # Only the new agent can connect
+    asyncio.run(hsm.act())
+    assert hsm.get_state_name() == "connected"
+
+
+def test_an_action_keeps_its_method_when_the_new_agent_overrides_it():
+    """Joining a world replaces the agent with one of the world: the public behavior keeps the standard methods."""
+    class _WorldAgent(_Agent):
+        async def connect(self, extra) -> bool:
+            raise AssertionError("the public behavior ran the method of the world")
+
+    world_agent = _WorldAgent()
+    hsm = _machine(_Agent())
+    hsm.set_actionable(world_agent)
+
+    world_agent.connected = True
+    asyncio.run(hsm.act())
+    assert hsm.get_state_name() == "connected"

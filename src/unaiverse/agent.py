@@ -520,6 +520,7 @@ class Agent(AgentBasics):
         # Post get actions to finalize what possibly started with the previous call to the rebind operation
         # (do this only after having received valid data from stdin)
         self.__rebind_stdin_if_human_finalizer(interaction)
+        self.on_input_read(uuid, data_tag)
 
         # Customizable input hook
         try:
