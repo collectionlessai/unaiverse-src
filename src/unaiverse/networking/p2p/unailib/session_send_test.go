@@ -336,7 +336,6 @@ func TestSessionFramesMoveToADirectConnectionThatOpensAfterACircuit(t *testing.T
 	for ni, rank := range arrivedOn {
 		// The connection notifiers of a node, as newSlotMember sets them.
 		ni.disconnectionTimers = make(map[peer.ID]context.CancelFunc)
-		ni.webrtcConnections = make(map[peer.ID]*WebRTCConn)
 		setupNotifiers(ni)
 		ni.host.SetStreamHandler(libp2pproto.ID(SessionControlProtocol), func(s network.Stream) {
 			rank.Store(int64(connRank(s.Conn())))

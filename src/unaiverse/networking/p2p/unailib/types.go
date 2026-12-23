@@ -5,7 +5,6 @@ import (
 	"container/list"
 	"context"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	golog "github.com/ipfs/go-log/v2"
@@ -17,7 +16,6 @@ import (
 	"github.com/libp2p/go-libp2p/gologshim"
 	ping "github.com/libp2p/go-libp2p/p2p/protocol/ping"
 	ma "github.com/multiformats/go-multiaddr"
-	pwebrtc "github.com/pion/webrtc/v4"
 
 	libp2pwebrtc "unailib/webrtc"
 )
@@ -71,66 +69,24 @@ const (
 	SessionControlProtocol = "/unaiverse/session/control/1.0.0"
 )
 
-// WebRTC signaling constants
-const UnaiverseWebRTCSignalProtocol = "/unaiverse/webrtc-signal/1.0.0"
-const WebRTCDataChannelLabel = "unaiverse-data"
-
-// Total budget for one signaling handshake (offer → answer → DC open): of the answerer,
-// and of the offerer in the TURN stage.
-const WebRTCSignalingTimeout = 60 * time.Second
-
-// The stages of a WebRTC offer, as the browser names them in the "stage" field of its
-// signalling messages. An offer of the direct stage is made with STUN alone and asks the
-// answerer for the same; one of the TURN stage, like an offer that names no stage, has
-// the whole ICE list on both sides. With every server in one attempt ICE takes the first
-// pair that answers, and a TURN allocation is often ready before a hole is punched: a
-// link that could be direct ended on TURN by a few hundred milliseconds.
-const (
-	WebRTCStageDirect = "direct"
-	WebRTCStageTURN   = "turn"
-)
-
-// WebRTCDirectStageTimeout is the budget of the direct stage, signalling and opening of
-// the DataChannel together: what the browser gives its own. A direct stage that finds a
-// path does it fast, and one that finds none says so only by its time running out, with
-// the peer waiting on a relay circuit: in the live round of 2026-11-18 every direct stage
-// that succeeded took at most 3.3 s (40 of them) and every one that failed took the whole
-// budget, 15 s then.
+// WebRTCDirectStageTimeout is the budget of an offer without TURN, from the signalling to the
+// connection: what the browser gives its own. An offer that finds a path does it fast, and
+// one that finds none says so only by its time running out, with the peer waiting on a relay
+// circuit: in the live round of 2026-11-18 every one that succeeded took at most 3.3 s (40 of
+// them) and every one that failed took the whole budget, 15 s then.
 const WebRTCDirectStageTimeout = 5 * time.Second
 
-// WebRTCStagePause is the pause between the end of a direct stage that failed and the
-// offer of the TURN stage. A browser takes one signalling exchange per peer at a time
-// and closes the stream of an offer that finds the previous one still running: the
-// pause gives it the time to read our abort and let that exchange go.
+// WebRTCStagePause is the margin between the end of the last offer without TURN, which is the
+// one of the other side, and the offer with TURN: the two sides do not count from exactly the
+// same moment.
 const WebRTCStagePause = 750 * time.Millisecond
-
-// WebRTCStageRetryDelay is how long the TURN stage waits before its one retry, made
-// when the answerer closed the stream with no answer. When our abort did not arrive,
-// a browser holds the previous exchange for 3 s after the end of its stream.
-const WebRTCStageRetryDelay = 3 * time.Second
-
-// WebRTCAbortWriteTimeout bounds the write of the abort that ends a stage: the stream
-// may be gone, and the next stage waits for this write.
-const WebRTCAbortWriteTimeout = time.Second
-
-// An offer or an answer leaves when its local description holds the candidates its stage
-// needs, not when the gathering ends: the SDP is not trickled, and pion gives a server
-// that does not answer 5 s. WebRTCGatherQuiet is the silence after a candidate of the
-// needed kind that ends the wait, the other two bound it in the direct stage and in the
-// stages with the whole list. The browser has the same rule. Variables, so that a test
-// can shorten them.
-var (
-	WebRTCGatherQuiet     = 500 * time.Millisecond
-	WebRTCDirectGatherMax = 3 * time.Second
-	WebRTCTURNGatherMax   = 8 * time.Second
-)
 
 // WebRTCUpgradeWait is how long the node that dialled a relay circuit waits, once the peer
 // is identified, before it offers a WebRTC connection: the head start of the paths that
 // need no offer. Toward a Go peer that is the hole punching of the library (DCUtR), which
 // connects within a second or two when it can. Toward a browser it is the direct legs the
 // browser dials when it identifies us, bounded to 2 s. The wait is the same for both and
-// short on purpose: the direct stage of the offer has no TURN server, so a path that
+// short on purpose: the offer has no TURN server, so a path that
 // comes after the offer was made is one more path and never a worse one. The 20 s once
 // given to DCUtR between two Go nodes passed in full every time they were measured.
 const WebRTCUpgradeWait = 3 * time.Second
@@ -209,54 +165,6 @@ const ChatStreamMoveRetry = 30 * time.Second
 // stream when it has read it to the end, and the wait ends there; a peer that does not
 // (a browser) costs the whole of it.
 const ChatStreamDrainTimeout = time.Second
-
-// WebRTCReassemblyTimeout bounds how long a multi-chunk DataChannel message may
-// take between its START and END chunks. Past this, the partial reassembly buffer
-// is discarded so a peer cannot pin up to MaxMessageSize of memory by sending a
-// START and then dribbling (or never finishing). Checked lazily on each incoming
-// chunk; a peer that goes fully silent is reclaimed via OnConnectionStateChange.
-const WebRTCReassemblyTimeout = 120 * time.Second
-
-// WebRTCFreshnessWindow is how recent the last sign of life of a DataChannel must be for
-// the channel to be called fresh: something arrived on it within the window, or it opened
-// within the window. The states of the channel and of its peer connection were seen to
-// say open for a minute after the peer had dropped them, and what is sent then is lost
-// with no error. Session frames go on a DataChannel only while it is fresh, and our own
-// offer is skipped only over a fresh one. A live channel stays fresh: each side pings at
-// least every 20 s and answers every ping.
-const WebRTCFreshnessWindow = 30 * time.Second
-
-// WebRTC DataChannel chunking constants.
-// Browser SCTP implementations cap individual DataChannel messages at ~64KB.
-// We split large frames into chunks of at most WebRTCMaxChunkPayload bytes
-// and prefix each chunk with a 1-byte flags header.
-//
-// Chunk wire format: [1-byte flags][payload bytes]
-//
-// Flag bits:
-//
-//	Bit 7 (0x80): START – this is the first chunk of a message
-//	Bit 6 (0x40): END   – this is the last  chunk of a message
-//
-// Valid combinations:
-//
-//	0xC0  START+END  – complete message in a single chunk (fast path)
-//	0x80  START      – first chunk of a multi-chunk message
-//	0x00  (none)     – middle continuation chunk
-//	0x40  END        – final chunk of a multi-chunk message
-const (
-	webRTCChunkFlagStart    byte = 0x80
-	webRTCChunkFlagEnd      byte = 0x40
-	webRTCChunkFlagStartEnd byte = 0xC0 // START | END
-
-	// WebRTCMaxChunkSize is the maximum size of a single dc.Send() call
-	// (header byte included). Stays well under the 64 KB browser SCTP limit.
-	WebRTCMaxChunkSize = 60 * 1024
-
-	// webRTCMaxChunkPayload is the maximum payload bytes per chunk
-	// (total chunk size minus the 1-byte flags header).
-	webRTCMaxChunkPayload = WebRTCMaxChunkSize - 1
-)
 
 // popBinaryMagic is the first byte of the binary buffer returned by PopMessages
 // when there is at least one message. It lets the Python side tell the binary
@@ -393,9 +301,9 @@ type NodeConfig struct {
 		ProbePeers []string `json:"probe_peers"`
 	} `json:"reachability"`
 
-	// WebRTC signaling (application-level, not a libp2p transport)
+	// The /webrtc transport
 	WebRTC struct {
-		// Enabled activates the /unaiverse/webrtc-signal/1.0.0 protocol handler.
+		// Enabled gives the host the transport (see CreateNode).
 		Enabled bool `json:"enabled"`
 		// ICEConfig overrides the default STUN/TURN server list. If nil, Google
 		// public STUN servers are used.
@@ -478,16 +386,9 @@ type NodeInstance struct {
 	// The /webrtc transport of the host: nil → the node has none (see CreateNode).
 	webrtcTransport *libp2pwebrtc.Transport
 
-	// WebRTC DataChannel connections (application-level, keyed by remote peer ID)
-	webrtcMutex       sync.RWMutex
-	webrtcConnections map[peer.ID]*WebRTCConn
-	// The peers an offer of ours is being made to (see initiateWebRTCConnection): one
-	// run of the stages per peer at a time.
-	webrtcOffering sync.Map
-	iceConfigMu    sync.RWMutex // protects iceConfig swaps
-	iceConfig      *ICEConfig   // nil → use defaults (Google STUN)
-	// clock is what the freshness of a DataChannel and the retry of a chat stream move
-	// are measured with: nil → time.Now.
+	iceConfigMu sync.RWMutex // protects iceConfig swaps
+	iceConfig   *ICEConfig   // nil → use defaults (Google STUN)
+	// clock is what the retry of a chat stream move is measured with: nil → time.Now.
 	clock func() time.Time
 
 	// libp2p ping service for Session liveness keep-alive (called from Python).
@@ -510,30 +411,10 @@ type TURNServer struct {
 	Credential string   `json:"credential"`
 }
 
-// SignalMessage is a single JSON-encoded signaling message carried over the
-// "/unaiverse/webrtc-signal/1.0.0" stream.
-//
-// Wire format (per message):
-//
-//	[4-byte big-endian uint32: JSON length][JSON payload]
-type SignalMessage struct {
-	Type string `json:"type"` // "offer" | "answer" | "error" | "abort"
-	// Stage is the stage of an offer (WebRTCStage*), repeated in the abort that gives the
-	// offer up. A side that does not stage its offers leaves it out, and one that does
-	// not know the field ignores it.
-	Stage   string `json:"stage,omitempty"`
-	SDP     string `json:"sdp,omitempty"`     // full SDP (offer/answer; includes all ICE candidates)
-	Message string `json:"message,omitempty"` // human-readable error detail
-	// SessionFrames is set, in an offer and in an answer, by a side that accepts Session
-	// frames on the DataChannel the exchange creates. A side that does not know the
-	// field ignores it and never sets it.
-	SessionFrames bool `json:"session_frames,omitempty"`
-}
-
 // persistentStream wraps a libp2p direct-chat stream with a per-stream write
 // mutex. libp2p streams are not safe for concurrent writes; sendMu serializes
 // writeDirectMessageFrame calls so concurrent senders cannot interleave frame
-// bytes on the wire (mirrors WebRTCConn.sendMu for the libp2p path).
+// bytes on the wire.
 //
 // Lock ordering: sendMu comes before streamsMutex. The move of the stream to a
 // better connection takes streamsMutex while it holds sendMu, of the old stream
@@ -556,53 +437,8 @@ type persistentStream struct {
 	nextMoveAt time.Time
 }
 
-// WebRTCConn holds the live state of an established WebRTC DataChannel connection
-// to a single remote peer.
-type WebRTCConn struct {
-	pc         *pwebrtc.PeerConnection
-	dc         *pwebrtc.DataChannel
-	remotePeer peer.ID
-
-	// peerSessionFrames says that the peer declared, in the offer or in the answer that
-	// created this DataChannel, that it accepts Session frames on it. It belongs to the
-	// channel, not to the peer: a later exchange decides again.
-	peerSessionFrames bool
-
-	// stage is the stage of the offer that created this DataChannel, ours or the peer's:
-	// empty for the offer of a peer that names none.
-	stage string
-
-	// The libp2p connection the signalling ran on, as a peer first seen through a Session
-	// frame of this channel is surfaced to the application pools with: its direction, and
-	// its remote address for a peer the peerstore knows nothing of.
-	direction  string
-	remoteAddr ma.Multiaddr
-
-	// openedAt and lastInbound are what the channel is fresh by (WebRTCFreshnessWindow):
-	// when it was registered and when something last arrived on it, in unix nanoseconds
-	// (zero: nothing arrived yet). lastInbound is written by the callback of pion and
-	// read by the senders. Wall clock on purpose: a machine that slept must find its
-	// channels stale, and the monotonic clock of Go does not count the time of a suspend.
-	openedAt    int64
-	lastInbound atomic.Int64
-
-	// sendMu serializes the chunked-send loop so that concurrent callers cannot
-	// interleave their chunks on the wire (which would corrupt reassembly).
-	sendMu sync.Mutex
-
-	// reassemblyBuf accumulates inbound chunks between a START and an END chunk.
-	// Pion delivers OnMessage callbacks sequentially for a single DataChannel,
-	// so no mutex is needed here.
-	reassemblyBuf []byte
-
-	// reassemblyStart is when the current multi-chunk reassembly began (set on the
-	// START chunk). Used to enforce WebRTCReassemblyTimeout. Touched only inside the
-	// sequential OnMessage callback, like reassemblyBuf, so it needs no mutex.
-	reassemblyStart time.Time
-}
-
 // The public STUN servers of a node whose config names none: all of its servers when it has
-// no config at all, and next to its TURN server in the direct stage of a WebRTC offer.
+// no config at all, and next to its TURN server in a WebRTC offer without TURN.
 var defaultSTUNServers = []string{
 	"stun:stun.l.google.com:19302",
 	"stun:global.stun.twilio.com:3478",

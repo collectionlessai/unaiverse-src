@@ -20,52 +20,16 @@
       "step": "The bound of the request of a slot on a relay, awaited by the join of a world and by the renewal of the slot."
     },
     {
-      "name": "webrtc_signaling",
-      "value": 60000,
-      "unit": "ms",
-      "step": "The whole budget of the answerer of a WebRTC offer, and of the offerer in the TURN stage."
-    },
-    {
       "name": "webrtc_direct_stage",
       "value": 5000,
       "unit": "ms",
-      "step": "The budget of the direct stage of a WebRTC offer (STUN only): the signalling and the opening of the DataChannel together."
+      "step": "The budget of a WebRTC offer without TURN, from the signalling to the connection. The offer of the other side waits for its end (webrtc_opposite_offer)."
     },
     {
-      "name": "webrtc_stage_pause",
-      "value": 750,
+      "name": "webrtc_opposite_offer",
+      "value": 10000,
       "unit": "ms",
-      "step": "The pause of the offerer between a direct stage that failed and its TURN offer, for a browser answerer to read the abort and let that exchange go."
-    },
-    {
-      "name": "webrtc_gather_quiet",
-      "value": 500,
-      "unit": "ms",
-      "step": "The silence after a candidate of the kind the stage needs that sends the offer or the answer: the SDP is not trickled."
-    },
-    {
-      "name": "webrtc_direct_gather_max",
-      "value": 3000,
-      "unit": "ms",
-      "step": "The longest wait for candidates in the direct stage, under the stage budget so that the other end gets the SDP within its own."
-    },
-    {
-      "name": "webrtc_turn_gather_max",
-      "value": 8000,
-      "unit": "ms",
-      "step": "The longest wait for candidates in the TURN stage and in an offer with the whole server list."
-    },
-    {
-      "name": "webrtc_freshness",
-      "value": 30000,
-      "unit": "ms",
-      "step": "How recent the last sign of life of a DataChannel must be for it to carry Session frames and to spare a new offer; the sign is the traffic of the other end."
-    },
-    {
-      "name": "webrtc_reassembly",
-      "value": 120000,
-      "unit": "ms",
-      "step": "How long a message chunked over a DataChannel may take at the receiver between its first and its last chunk."
+      "step": "How long after the identification the side that did not make the first WebRTC offer makes its own, if the peer is still relayed: the first offer has ended by then."
     }
   ]
 }

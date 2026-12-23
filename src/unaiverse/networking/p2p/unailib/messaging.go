@@ -426,23 +426,6 @@ func bestConnRank(ni *NodeInstance, pid peer.ID) int {
 	return best
 }
 
-// isRelayed reports whether the messages with the peer pass through another machine: a relay
-// of libp2p or, on a DataChannel, a TURN server.
-func isRelayed(ni *NodeInstance, pid peer.ID) bool {
-	rank := bestConnRank(ni, pid)
-	if rank == connRankDirect {
-		return false
-	}
-	// The messages prefer a DataChannel to a relayed connection.
-	if trustsWebRTCDataChannel(ni, pid) {
-		ni.webrtcMutex.RLock()
-		channel := ni.webrtcConnections[pid]
-		ni.webrtcMutex.RUnlock()
-		return channel != nil && strings.HasPrefix(webRTCPath(channel.pc), "turn")
-	}
-	return rank != -1
-}
-
 // sendOnChatStream sends one chat frame to the peer on its persistent stream. It opens the
 // stream when there is none, and moves it first when a better connection to the peer than
 // the one it sits on has appeared. The text it returns is the one of the reply to the
@@ -549,6 +532,14 @@ func openChatStream(ni *NodeInstance, pid peer.ID) (*persistentStream, error) {
 	ni.persistentChatStreams[pid] = ps
 	go readChatStream(ni, ps)
 	return ps, nil
+}
+
+// now is the clock the retry of the move of a chat stream is measured with.
+func (ni *NodeInstance) now() time.Time {
+	if ni.clock != nil {
+		return ni.clock()
+	}
+	return time.Now()
 }
 
 // moveChatStream opens a chat stream on the best connection to the peer when that is a
@@ -839,6 +830,32 @@ func writeSessionFrame(w io.Writer, payload []byte) error {
 		return fmt.Errorf("failed to write session payload: %w", err)
 	}
 	return nil
+}
+
+// buildDirectMessageFrame constructs a framed message as a byte slice.
+// Frame layout:
+//
+//	[4-byte big-endian total length][1-byte channel name length][channel name][payload]
+//
+// "total length" counts bytes from channel-name-length field onward (not including
+// the 4-byte total-length field itself).
+func buildDirectMessageFrame(channel string, payload []byte) ([]byte, error) {
+	channelBytes := []byte(channel)
+	if len(channelBytes) > 255 {
+		return nil, fmt.Errorf("channel name exceeds 255 bytes: %s", channel)
+	}
+	channelLen := uint8(len(channelBytes))
+	totalLength := uint32(1 + len(channelBytes) + len(payload))
+	if totalLength > MaxMessageSize {
+		return nil, fmt.Errorf("outgoing message size (%d) exceeds limit (%d)", totalLength, MaxMessageSize)
+	}
+	// One allocation of the exact size and one copy of the payload (a growing buffer copied it again as it grew)
+	frame := make([]byte, 5+len(channelBytes)+len(payload))
+	binary.BigEndian.PutUint32(frame[0:4], totalLength)
+	frame[4] = channelLen
+	copy(frame[5:], channelBytes)
+	copy(frame[5+len(channelBytes):], payload)
+	return frame, nil
 }
 
 // This function constructs and writes a message using our new framing protocol for direct messages.

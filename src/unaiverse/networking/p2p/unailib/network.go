@@ -19,7 +19,6 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	autorelay "github.com/libp2p/go-libp2p/p2p/host/autorelay"
 	ma "github.com/multiformats/go-multiaddr"
-	pwebrtc "github.com/pion/webrtc/v4"
 
 	libp2pwebrtc "unailib/webrtc"
 )
@@ -196,20 +195,6 @@ func setupNotifiers(ni *NodeInstance) {
 
 			// Check if this is the LAST connection to this peer
 			if len(ni.host.Network().ConnsToPeer(remotePeerID)) == 0 {
-				// Check if the peer has an active WebRTC connection (they are handled separately).
-				ni.webrtcMutex.RLock()
-				wconn, hasWebRTC := ni.webrtcConnections[remotePeerID]
-				ni.webrtcMutex.RUnlock()
-
-				if hasWebRTC {
-					if wconn.dc != nil {
-						if wconn.dc.ReadyState() == pwebrtc.DataChannelStateOpen {
-							logger.Debugf("[GO] 🛡️ Instance %d: DisconnectedF: libp2p connection dropped, but WebRTC is alive for %s. Bypassing cleanup.\n", ni.instanceIndex, remotePeerID)
-							return
-						}
-					}
-				}
-
 				// If it's a friendlyPeer, wait for the grace period, otherwise close immediately
 				ni.peersMutex.RLock()
 				_, isFriendly := ni.friendlyPeers[remotePeerID]
@@ -332,7 +317,7 @@ func enforceProtocolCompliance(ni *NodeInstance) {
 
 				isCompliant := false
 				for _, proto := range idEvt.Protocols {
-					if string(proto) == UnaiverseChatProtocol || string(proto) == UnaiverseWebRTCSignalProtocol {
+					if string(proto) == UnaiverseChatProtocol {
 						isCompliant = true
 						break
 					}
@@ -679,23 +664,6 @@ func (ni *NodeInstance) Close() error {
 
 	// Give goroutines time to react to context cancellation
 	time.Sleep(200 * time.Millisecond)
-
-	// --- Close WebRTC DataChannel Connections ---
-	ni.webrtcMutex.Lock()
-	if len(ni.webrtcConnections) > 0 {
-		logger.Debugf("[GO]   - Instance %d: Closing %d WebRTC connections...\n", ni.instanceIndex, len(ni.webrtcConnections))
-		for pid, conn := range ni.webrtcConnections {
-			logger.Debugf("[GO]     - Instance %d: Closing WebRTC connection to %s\n", ni.instanceIndex, pid)
-			if conn.dc != nil {
-				conn.dc.Close()
-			}
-			if conn.pc != nil {
-				conn.pc.Close()
-			}
-		}
-	}
-	ni.webrtcConnections = make(map[peer.ID]*WebRTCConn)
-	ni.webrtcMutex.Unlock()
 
 	// --- Close Persistent Outgoing Streams ---
 	ni.streamsMutex.Lock()

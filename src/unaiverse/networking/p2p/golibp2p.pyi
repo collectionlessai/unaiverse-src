@@ -191,14 +191,6 @@ class GoLibP2P:
         """
         ...
 
-    def GetWebRTCConnections(self, instance: int) -> int:
-        """
-        GetWebRTCConnections(instance: int) -> bytes
-
-        Returns a list of all active WebRTC connections. Returns a JSON result.
-        """
-        ...
-
     def GetReachability(self, instance: int) -> int:
         """
         GetReachability(instance: int) -> bytes

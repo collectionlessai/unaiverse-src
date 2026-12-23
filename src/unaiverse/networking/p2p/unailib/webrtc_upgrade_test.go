@@ -162,7 +162,7 @@ func TestOneRunOfOffersPerPeer(t *testing.T) {
 func TestNoOfferToAPeerWithoutTheSignalling(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		u := newUpgradeTest(t, "m", []network.Conn{upgradeCircuit(network.DirOutbound, true)})
-		u.identify("p", UnaiverseIdentifyAgent, UnaiverseWebRTCSignalProtocol)
+		u.identify("p", UnaiverseIdentifyAgent, UnaiverseChatProtocol)
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		if len(u.offers) != 0 {
@@ -219,7 +219,6 @@ func newRelayedNode(t *testing.T) *NodeInstance {
 	t.Helper()
 	ni := newChatNode(t, libp2p.NoListenAddrs, libp2p.EnableRelay())
 	ni.disconnectionTimers = make(map[peer.ID]context.CancelFunc)
-	ni.webrtcConnections = make(map[peer.ID]*WebRTCConn)
 	setupNotifiers(ni)
 	transport, err := libp2pwebrtc.New(ni.host, func(bool) pwebrtc.Configuration { return pwebrtc.Configuration{} })
 	if err != nil {

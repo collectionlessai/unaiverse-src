@@ -10,13 +10,12 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
-	pwebrtc "github.com/pion/webrtc/v4"
 )
 
 // A send of a direct message only queues its frame: SendMessageToPeer returns at once,
 // whatever the state of the peer. One writer goroutine per peer writes the queue in order,
-// and owns everything that can wait: the choice between the WebRTC DataChannel and the
-// chat stream, the dial of the stream, and the write under its deadline.
+// and owns everything that can wait: the dial of the chat stream, and the write under its
+// deadline.
 //
 // The queues are bounded, per peer in bytes and in messages, and in bytes over all the
 // peers. When a frame does not fit it is refused, and what is queued is never touched:
@@ -263,15 +262,11 @@ func newInstanceSendStore(ni *NodeInstance) *SendStore {
 	})
 	store.writeChunked = func(pid peer.ID, seq uint64, cp *chunkedPayload) error {
 		progress := store.progressOf(pid, seq, transferChunked, nil)
-		return writeLargeMessage(ni, pid, seq, transferChunked, int64(len(cp.payload)), func(write func([]byte) error) error {
-			return writeChunks(seq, cp, store.stoppable(pid, seq, write), progress)
-		})
+		return writeChunks(seq, cp, store.stoppable(pid, seq), progress)
 	}
 	store.writeFile = func(pid peer.ID, seq uint64, fp *filePayload) error {
 		progress := store.progressOf(pid, seq, transferFile, fp.names())
-		return writeLargeMessage(ni, pid, seq, transferFile, fp.fileBytes(), func(write func([]byte) error) error {
-			return writeFileMessage(seq, fp, store.stoppable(pid, seq, write), progress)
-		})
+		return writeFileMessage(seq, fp, store.stoppable(pid, seq), progress)
 	}
 	return store
 }
@@ -369,9 +364,9 @@ func (store *SendStore) StopMessage(pid peer.ID, seq uint64) bool {
 	return false
 }
 
-// stoppable wraps the write of the frames of one message so that it ends, with a permanent
-// error, before the first frame written after its receiver asked to stop it (StopMessage).
-func (store *SendStore) stoppable(pid peer.ID, seq uint64, write func(frame []byte) error) func(frame []byte) error {
+// stoppable returns the write of the frames of one message, which ends with a permanent error
+// before the first frame written after its receiver asked to stop it (StopMessage).
+func (store *SendStore) stoppable(pid peer.ID, seq uint64) func(frame []byte) error {
 	return func(frame []byte) error {
 		store.mu.Lock()
 		q := store.queues[pid]
@@ -380,7 +375,7 @@ func (store *SendStore) stoppable(pid peer.ID, seq uint64, write func(frame []by
 		if stopped {
 			return &permanentSendError{reason: SendDroppedReceiverStopped, err: errReceiverStopped}
 		}
-		return write(frame)
+		return store.write(pid, frame)
 	}
 }
 
@@ -684,22 +679,11 @@ func queueDirectMessage(ni *NodeInstance, pid peer.ID, channel string, data []by
 }
 
 // sendDirectMessageNow is the direct send of a library whose send queues were never
-// configured (an older caller): it writes at once, the WebRTC DataChannel first when one is
-// open, and replies when the write is done, as before the queues.
+// configured (an older caller): it writes at once and replies when the write is done, as
+// before the queues.
 func sendDirectMessageNow(ni *NodeInstance, pid peer.ID, channel string, data []byte) string {
 	if pid == ni.host.ID() {
 		return jsonErrorResponseWithCode("Attempt to send direct message to self is invalid", SendCodeSelfSend, nil)
-	}
-	ni.webrtcMutex.RLock()
-	wconn, hasWebRTC := ni.webrtcConnections[pid]
-	ni.webrtcMutex.RUnlock()
-	if hasWebRTC && wconn.dc != nil && wconn.dc.ReadyState() == pwebrtc.DataChannelStateOpen {
-		err := writeToWebRTCDataChannel(wconn, channel, data)
-		if err == nil {
-			logger.Infof("[GO] 📤 Instance %d: Sent to %s via WebRTC DataChannel\n", ni.instanceIndex, pid)
-			return jsonSuccessResponse(fmt.Sprintf("Direct message sent to %s (WebRTC).", pid))
-		}
-		logger.Warnf("[GO] ⚠️ Instance %d: WebRTC send to %s failed (%v), falling back to stream\n", ni.instanceIndex, pid, err)
 	}
 	message, err := sendOnChatStream(ni, pid, channel, data)
 	if err != nil {
@@ -708,28 +692,8 @@ func sendDirectMessageNow(ni *NodeInstance, pid peer.ID, channel string, data []
 	return jsonSuccessResponse(message)
 }
 
-// openDataChannel is the WebRTC DataChannel to the peer when one is open, else nil.
-func openDataChannel(ni *NodeInstance, pid peer.ID) *WebRTCConn {
-	ni.webrtcMutex.RLock()
-	wconn, ok := ni.webrtcConnections[pid]
-	ni.webrtcMutex.RUnlock()
-	if ok && wconn.dc != nil && wconn.dc.ReadyState() == pwebrtc.DataChannelStateOpen {
-		return wconn
-	}
-	return nil
-}
-
-// writeQueuedFrame is the transport of the writer of a send queue: the WebRTC DataChannel
-// when one is open, the chat stream otherwise or when the DataChannel send fails.
+// writeQueuedFrame is the transport of the writer of a send queue: the chat stream of the peer.
 func writeQueuedFrame(ni *NodeInstance, pid peer.ID, frame []byte) error {
-	if wconn := openDataChannel(ni, pid); wconn != nil {
-		err := writeFrameToWebRTCDataChannel(wconn, frame)
-		if err == nil {
-			logger.Infof("[GO] 📤 Instance %d: Sent to %s via WebRTC DataChannel\n", ni.instanceIndex, pid)
-			return nil
-		}
-		logger.Warnf("[GO] ⚠️ Instance %d: WebRTC send to %s failed (%v), falling back to stream\n", ni.instanceIndex, pid, err)
-	}
 	message, err := sendFrameOnChatStream(ni, pid, frame)
 	if err != nil {
 		return fmt.Errorf("%s %w", message, err)

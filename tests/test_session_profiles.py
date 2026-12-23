@@ -99,7 +99,6 @@ def test_every_profile_keeps_the_bounds_between_its_values(name):
     ({"address_lookup_interval_s": 5}, "more often than a peer posts them"),
     ({"profile_s": 45}, "must outlast the redemption of a grant"),
     ({"max_repeated_hellos_answered": 6}, "cover those of an initiator of any profile"),
-    ({"keepalive_period_s": 30, "ping_rtt_timeout_s": 10}, "the freshness of a DataChannel"),
     ({"reconnect_s": 25}, "must outlast the grace of the transport"),
 ])
 def test_each_bound_is_checked(overrides, says):

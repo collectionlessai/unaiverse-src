@@ -312,8 +312,8 @@ class P2P:
             domain_name: Optional domain name for TLS certificate (required if enable_tls is True).
             tls_cert_path: Optional path to a custom TLS certificate file (PEM format).
             tls_key_path: Optional path to a custom TLS private key file (PEM format).
-            webrtc_enabled: Enable the /unaiverse/webrtc-signal/1.0.0 protocol for
-                Go-to-browser NAT traversal via WebRTC DataChannels. Defaults to True.
+            webrtc_enabled: Enable the /webrtc transport, which gives a direct connection to a
+                peer reached through a relay (a browser or another node). Defaults to True.
             flood_sub: Enable flood sub. Defaults to False.
             ice_stun_servers: List of STUN server URIs (e.g. ["stun:stun.example.com:3478"]).
                 Defaults to Google public STUN when None.
@@ -1072,8 +1072,8 @@ class P2P:
         Returns True on success, False on a transport-level failure. The canonical
         transport-disconnect primitive the SessionManager delegates to; best-effort,
         any error (including a malformed peer_id) means 'gone' rather than
-        propagating into the caller. The blocking Go round-trip (WebRTC teardown +
-        stream resets + ClosePeer) runs off the event loop, same as `send` (async)."""
+        propagating into the caller. The blocking Go round-trip (stream
+        resets + ClosePeer) runs off the event loop, same as `send` (async)."""
         try:
             await asyncio.to_thread(self.disconnect_from, peer_id)
         except (P2PError, ValueError):
@@ -1316,32 +1316,6 @@ class P2P:
         except Exception as e:
             logger.warning(f"Failed to read reachability: {e}. Using last known value.")
             return bool(self._is_public)
-
-    def get_webrtc_connections(self) -> list[dict[str, Any]]:
-        """
-        Returns the list of peers that currently have an active WebRTC
-        DataChannel connection with this node.
-
-        Each entry is a dict with keys ``peer_id`` (str) and ``state`` (str,
-        ``"open"`` or ``"other"``).
-
-        Raises:
-            P2PError: If the Go call fails.
-        """
-        try:
-            result_ptr = P2P.libp2p.GetWebRTCConnections(
-                P2P._type_interface.to_go_int(self._instance),
-            )
-            result = P2P._type_interface.from_go_ptr_to_json(result_ptr)
-            if result is None:
-                raise P2PError("Null result from GetWebRTCConnections.")
-            if result.get('state') == "Error":
-                raise P2PError(f"GetWebRTCConnections failed: "
-                               f"{result.get('message', 'Unknown Go error')}")
-            return result.get('message', [])
-        except Exception as e:
-            logger.error(f"❌ GetWebRTCConnections failed: {e}")
-            raise P2PError("GetWebRTCConnections failed") from e
 
     def set_turn_credentials(self, ice_turn_servers: list[dict[str, Any]]) -> None:
         """Updates the TURN servers of the ICE configuration (future WebRTC connections).

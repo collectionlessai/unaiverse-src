@@ -194,8 +194,6 @@ def session_profile_problems(values: dict[str, float]) -> list[str]:
     repeats = max(p["max_dial_attempts"] - 1 + p["max_hello_repeats"] for p in _every_profile(values))
     check(v["max_repeated_hellos_answered"] >= repeats,
           f"the repeated HELLOs a responder answers must cover those of an initiator of any profile ({repeats})")
-    check(shared["webrtc_freshness"] / 1000 > v["keepalive_period_s"],
-          "the freshness of a DataChannel must exceed the keep-alive period, so that a live channel stays fresh")
     redials = sum(min(v["retry_base_s"] * 2 ** n, v["retry_cap_s"]) + v["resume_ack_timeout_s"]
                   for n in range(_REDIALS_IN_A_WINDOW))
     check(v["reconnect_s"] > shared["disconnection_grace"] / 1000 + redials,

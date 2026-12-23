@@ -25,6 +25,24 @@ import (
 
 const chatTestChannel = "sender::dm:receiver-test"
 
+// fakeClock is the clock of an instance under test: it moves only when the test says so.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
 // newChatNode returns an instance with what the chat stream needs: a host with the chat
 // handler, the table of the streams and the store. With no option the host listens on the
 // loopback.
@@ -383,23 +401,6 @@ func TestConnectionsAreRankedDirectThenCircuitThenLimitedCircuit(t *testing.T) {
 	}
 	if !(connRankDirect > connRankRelayed && connRankRelayed > connRankLimited) {
 		t.Errorf("the ranks are out of order")
-	}
-}
-
-// The path that the inspector shows follows the connections: relayed until a direct one appears.
-func TestAPeerIsRelayedUntilADirectConnectionAppears(t *testing.T) {
-	useSessionTestSettings(t, 8<<20)
-	alice, bob := newChatNode(t), newChatNode(t)
-	if isRelayed(alice, bob.host.ID()) {
-		t.Errorf("a peer without a connection is not relayed")
-	}
-	relayedLink(t, newChatRelay(t, false), alice.host, bob.host)
-	if !isRelayed(alice, bob.host.ID()) || !isRelayed(bob, alice.host.ID()) {
-		t.Errorf("both ends should see the relay")
-	}
-	directLink(t, alice.host, bob.host)
-	if isRelayed(alice, bob.host.ID()) || isRelayed(bob, alice.host.ID()) {
-		t.Errorf("both ends should see the direct connection")
 	}
 }
 

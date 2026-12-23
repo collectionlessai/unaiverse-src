@@ -24,6 +24,15 @@ func withFiles(t *testing.T, size int, maxFile int64) string {
 	return fileIncomingDir
 }
 
+// patterned is a payload whose bytes say where they are, so that a misplaced chunk shows.
+func patterned(n int) []byte {
+	payload := make([]byte, n)
+	for i := range payload {
+		payload[i] = byte(i % 251)
+	}
+	return payload
+}
+
 // writeTemp writes a file for a test and returns its path.
 func writeTemp(t *testing.T, name string, data []byte) string {
 	t.Helper()

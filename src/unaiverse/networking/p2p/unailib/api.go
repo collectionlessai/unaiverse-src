@@ -275,7 +275,6 @@ func CreateNode(
 		persistentChatStreams: make(map[peer.ID]*persistentStream),
 		disconnectionTimers:   make(map[peer.ID]context.CancelFunc),
 		messageStore:          newMessageStore(),
-		webrtcConnections:     make(map[peer.ID]*WebRTCConn),
 	}
 	ni.ctx, ni.cancel = context.WithCancel(context.Background())
 	ni.sendStore = newInstanceSendStore(ni)
@@ -560,10 +559,7 @@ func CreateNode(
 	// Before any outbound connection, for the same reason as the chat handler below.
 	if useWebRTC {
 		ni.webrtcTransport, err = libp2pwebrtc.New(ni.host, func(turn bool) pwebrtc.Configuration {
-			if turn {
-				return getWebRTCConfig(ni, WebRTCStageTURN)
-			}
-			return getWebRTCConfig(ni, WebRTCStageDirect)
+			return getWebRTCConfig(ni, turn)
 		})
 		if err != nil {
 			return C.CString(jsonErrorResponse(fmt.Sprintf("Instance %d: Failed to add the WebRTC transport", instanceIndex), err))
@@ -691,11 +687,6 @@ func CreateNode(
 	}
 	logger.Debugf("[GO] ✅ Instance %d: PubSub (GossipSub) initialized.\n", instanceIndex)
 
-	// --- WebRTC Signaling Handler ---
-	if cfg.WebRTC.Enabled {
-		setupWebRTCSignalHandler(ni)
-		logger.Debugf("[GO] ✅ Instance %d: WebRTC signaling handler registered.\n", instanceIndex)
-	}
 	if ni.webrtcTransport != nil {
 		if err := upgradeRelayedPeers(ni, ni.webrtcTransport.Connect); err != nil {
 			return C.CString(jsonErrorResponse(fmt.Sprintf("Instance %d: Failed to watch for relayed peers", instanceIndex), err))
@@ -1027,24 +1018,6 @@ func DisconnectFrom(
 	// A peer the node disconnects from is given up, as a relay too.
 	forgetRelaySlot(ni, pid)
 
-	// --- Close WebRTC Connection (if exists) ---
-	ni.webrtcMutex.Lock()
-	wconn, hasWebRTC := ni.webrtcConnections[pid]
-	if hasWebRTC {
-		delete(ni.webrtcConnections, pid)
-	}
-	ni.webrtcMutex.Unlock()
-
-	if hasWebRTC {
-		logger.Debugf("[GO]   - Instance %d: Closing WebRTC connection to %s\n", ni.instanceIndex, pid)
-		if wconn.dc != nil {
-			wconn.dc.Close()
-		}
-		if wconn.pc != nil {
-			wconn.pc.Close()
-		}
-	}
-
 	// Clean up application-level map
 	ni.streamsMutex.Lock()
 	_, exists := ni.persistentChatStreams[pid]
@@ -1130,7 +1103,7 @@ func GetConnectedPeers(
 	// The path of a peer changes while it is connected, so it is read now and outside the lock.
 	for i := range peersList {
 		peersList[i].Path = peerPath(ni, peersList[i].ID)
-		peersList[i].Relayed = isRelayed(ni, peersList[i].ID)
+		peersList[i].Relayed = peersList[i].Path != peerPathDirect
 	}
 
 	// logger.Debugf("[GO] ℹ️ Instance %d: Reporting %d currently tracked and active peers.\n", ni.instanceIndex, len(peersList))
@@ -1295,45 +1268,6 @@ func GetReachability(instanceIndexC C.int) (ret *C.char) {
 	return C.CString(jsonSuccessResponse(ni.getIsPublic()))
 }
 
-// GetWebRTCConnections returns a JSON array of all peers that currently have
-// an active WebRTC DataChannel with this node instance.
-//
-// Each element: {"peer_id": "...", "state": "open"|"other", "path": "direct"|"turn"|"unknown"},
-// path being what the selected candidate pair runs on (a TURN allocation or not).
-// The caller MUST free the returned string with FreeString.
-//
-//export GetWebRTCConnections
-func GetWebRTCConnections(instanceIndexC C.int) (ret *C.char) {
-	defer recoverToCString(&ret, "GetWebRTCConnections")
-	ni, err := getInstance(int(instanceIndexC))
-	if err != nil {
-		return C.CString(jsonErrorResponse(fmt.Sprintf("Invalid instance index: %d", int(instanceIndexC)), err))
-	}
-
-	type entry struct {
-		PeerID string `json:"peer_id"`
-		State  string `json:"state"`
-		Path   string `json:"path"`
-	}
-
-	ni.webrtcMutex.RLock()
-	result := make([]entry, 0, len(ni.webrtcConnections))
-	for pid, conn := range ni.webrtcConnections {
-		stateStr := "other"
-		if conn.dc != nil && conn.dc.ReadyState() == pwebrtc.DataChannelStateOpen {
-			stateStr = "open"
-		}
-		path := "unknown"
-		if conn.pc != nil {
-			path, _, _ = strings.Cut(webRTCPath(conn.pc), " ")
-		}
-		result = append(result, entry{PeerID: pid.String(), State: stateStr, Path: path})
-	}
-	ni.webrtcMutex.RUnlock()
-
-	return C.CString(jsonSuccessResponse(result))
-}
-
 // UpdateICEConfig updates the (pointer to the) ICE configuration, useful when updating the list of TURN servers
 //
 //export UpdateICEConfig
@@ -1457,10 +1391,10 @@ func SendMessageToPeer(
 			return C.CString(sendDirectMessageNow(ni, pid, goChannel, borrowed))
 		}
 
-		// Only queued here: the writer of the queue of the peer does the rest (the choice
-		// between the WebRTC DataChannel and the chat stream, the dial, the write), so the
-		// call returns at once whatever the state of the peer. Success means "queued", with
-		// the sequence number of the message; a full queue refuses with code queue_full.
+		// Only queued here: the writer of the queue of the peer does the rest (the dial, the
+		// write), so the call returns at once whatever the state of the peer. Success means
+		// "queued", with the sequence number of the message; a full queue refuses with code
+		// queue_full.
 		seq, code, message, err := queueDirectMessage(ni, pid, goChannel, borrowed)
 		if code != "" {
 			return C.CString(jsonErrorResponseWithCode(message, code, err))
