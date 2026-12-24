@@ -29,10 +29,12 @@ class InspectorEvents:
 
     An action that fails again and again in the same way (an idle agent tries "process" at every tick) gives one
     action_end entry with "count" and "t_last" instead of a pair of entries per attempt. A failure with another cause
-    ("reason") starts a new entry. Each action of each machine has its own run, since an idle machine tries its actions
-    in turn and an agent in a world ticks two machines.
-    Any other entry (a log line, a message, a transition) ends every run so that it stays visible in its place. A
-    counted entry that a status already took travels again with the same id and the inspector updates its row.
+    ("reason") starts a new entry, up to MAX_CAUSES: the last one then counts every other failure of the run and carries
+    the latest cause. Each action of each machine has its own run, since an idle machine tries its actions in turn and
+    an agent in a world ticks two machines. Any other entry (a log line, a message, a transition) ends every run so that
+    it stays visible in its place. The error lines do not, because an action that raises writes them at every attempt:
+    those of an attempt that is only counted are left out. A counted entry that a status already took travels again with
+    the same id and the inspector updates its row.
 
     One object serves the whole process (inspector_events below), like the logger, because the hooks sit in classes
     that do not know the node: the machine, the interaction manager and the agent. For this reason the inspection
@@ -43,6 +45,9 @@ class InspectorEvents:
 
     # The longest cause of a failure, so that the text of an exception does not fill a status
     MAX_REASON_CHARS = 200
+
+    # The entries of one run of failures: an error whose text changes at every attempt would fill the timeline
+    MAX_CAUSES = 5
 
     # The short reason of interaction_end for the completion reasons that are a failure (the others keep their value)
     INTERACTION_REASONS = {"retry_timeout": "timeout", "rejected": "refused", "disconnected": "peer_gone"}
@@ -73,7 +78,9 @@ class InspectorEvents:
         # (machine name, action id)
         self.failures = {}  # The failed action_end of each action, which may get a count
         self.failure_starts = {}  # The fields of the action_start of that failure
+        self.failure_causes = {}  # How many entries, one per cause, the run of each action has
         self.held_starts = {}  # Machine name -> an action_start held until its end says whether it failed again
+        self.held_errors = []  # The error lines written meanwhile, held with it
         self.taken_failures = set()  # The actions whose failure entry a status already took
 
     def start(self) -> None:
@@ -144,6 +151,13 @@ class InspectorEvents:
         for fields in self.held_starts.values():
             self.append("action_start", fields)
         self.held_starts = {}
+        self.add_held_errors()
+
+    def add_held_errors(self) -> None:
+        """Adds the error lines that were held, each with the time when it was written."""
+        for fields in self.held_errors:
+            self.append("log", fields)
+        self.held_errors = []
 
     def add_message(self, kind: str, peer: str, content_type: str, content: Any) -> None:
         """Adds an interaction or an interaction status that goes to a peer or comes from it.
@@ -229,10 +243,16 @@ class InspectorEvents:
         key = (machine_name, fields['action'])
         held = self.held_starts.pop(machine_name, None)
 
-        # Another cause starts a new run, so that the count of an entry holds only the failures with its cause
-        if (held is not None and fields['outcome'] == "failed" and
-                fields.get('reason') == self.failures[key].get('reason')):
+        # Another cause gets an entry of its own, so that a count holds only the failures with that cause. The last
+        # entry that a run may have counts all the others
+        if held is not None and fields['outcome'] == "failed" and (
+                fields.get('reason') == self.failures[key].get('reason') or
+                self.failure_causes[key] == InspectorEvents.MAX_CAUSES):
+            self.held_errors = []
             entry = self.failures[key]
+            entry.pop('reason', None)
+            if 'reason' in fields:
+                entry['reason'] = fields['reason']
             entry['count'] = entry.get('count', 1) + 1
             entry['t_last'] = clock.get_time()
 
@@ -246,11 +266,15 @@ class InspectorEvents:
         # succeeded ends the runs of its whole machine
         if held is not None:
             self.append("action_start", held)
+            self.add_held_errors()
             self.starts[machine_name] = held
         entry = self.append("action_end", fields)
         if fields['outcome'] == "failed":
             self.taken_failures.discard(key)
             self.failures[key] = entry
+            if held is None:
+                self.failure_causes[key] = 0  # A new run
+            self.failure_causes[key] += 1
             self.failure_starts[key] = self.starts.get(machine_name)
         else:
             for other in [k for k in self.failures if k[0] == machine_name]:
@@ -285,7 +309,17 @@ class InspectorEvents:
             channel: The name of the channel.
             record: The record of the logger.
         """
-        if Ch(channel) in ALWAYS_ON_CHANNELS:
+        if Ch(channel) is Ch.ERROR:
+
+            # An action that raises writes its error at every attempt: it must not end the run of its failures
+            with self.lock:
+                if self.recording:
+                    fields = {'t': clock.get_time(), 'ch': channel, 'msg': str(record['msg'])}
+                    if self.held_starts:
+                        self.held_errors.append(fields)
+                    else:
+                        self.append("log", fields)
+        elif Ch(channel) in ALWAYS_ON_CHANNELS:
             self.add("log", ch=channel, msg=str(record['msg']))
         elif Ch(channel) in self.extra_channels:
 
