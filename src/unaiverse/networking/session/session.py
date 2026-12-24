@@ -1278,8 +1278,8 @@ class Session:
 
         # RT credential check. When a root token-verifier is configured, the offer
         # must carry a token the root vouches for, bound to this transport peer-id
-        # (already proven by sig_a). The root-attested node_id then supersedes the
-        # self-asserted profile node_id for the allow-list / grant binding below.
+        # (already proven by sig_a). The root-attested node_id is the one used for the
+        # allow-list / grant binding below, and the profile must show the same.
         # No verifier (the v1 / FSM-test path) → skip, keeping the profile-based path.
         verified_claims, terr = await self._verify_peer_token(offer.get("token") or "")
         if terr:
@@ -1290,6 +1290,10 @@ class Session:
         # SignedPeerRecord to verify here.
         try:
             self.remote_profile = json.loads(bytes(offer.get("profile") or b"").decode("utf-8"))
+
+            # The hosted entity reads the node-id from the profile: it must be the attested one
+            if verified_claims is not None and self.remote_profile["static"]["node_id"] != verified_claims.node_id:
+                return await self._reject_profile(NOT_AUTHORIZED, "profile_node_id_mismatch")
         except Exception as e:
             return await self._reject_profile(LOCAL_ERROR, f"bad_profile_json:{e}")
 
@@ -1385,11 +1389,15 @@ class Session:
         # (it verified ours at PROFILE_OFFER). A bad token, or one whose attested
         # node-id is not the node we meant to reach, fails the handshake. No verifier
         # (the v1 path) → skip.
-        _claims, terr = await self._verify_peer_token(decision.get("token") or "")
+        verified_claims, terr = await self._verify_peer_token(decision.get("token") or "")
         if terr:
             return [self._fail(f"profile_decision_{terr}")]
         try:
             self.remote_profile = json.loads(bytes(decision.get("profile_b") or b"").decode("utf-8"))
+
+            # The node-id of the profile must be the attested one, as for an offer
+            if verified_claims is not None and self.remote_profile["static"]["node_id"] != verified_claims.node_id:
+                return [self._fail("profile_decision_node_id_mismatch")]
         except Exception as e:
             return [self._fail(f"profile_decision_bad_profile_b:{e}")]
 
