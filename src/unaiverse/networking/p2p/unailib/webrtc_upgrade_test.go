@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -17,6 +18,8 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/p2p/host/eventbus"
+	identifypb "github.com/libp2p/go-libp2p/p2p/protocol/identify/pb"
+	"github.com/libp2p/go-msgio/pbio"
 	ma "github.com/multiformats/go-multiaddr"
 	pwebrtc "github.com/pion/webrtc/v4"
 
@@ -29,11 +32,39 @@ type upgradeHost struct {
 	id      peer.ID
 	bus     event.Bus
 	network *upgradeNetwork
+
+	start  time.Time
+	asked  []time.Duration // the identify requests to the peer, at a time counted from start
+	silent int             // how many of them get no answer
+	agent  string          // what the others get
 }
 
 func (h *upgradeHost) ID() peer.ID              { return h.id }
 func (h *upgradeHost) Network() network.Network { return h.network }
 func (h *upgradeHost) EventBus() event.Bus      { return h.bus }
+
+// NewStream is an identify request: the only stream that the upgrade opens by itself.
+func (h *upgradeHost) NewStream(ctx context.Context, _ peer.ID, _ ...protocol.ID) (network.Stream, error) {
+	h.asked = append(h.asked, time.Since(h.start))
+	if len(h.asked) <= h.silent {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	var answer bytes.Buffer
+	err := pbio.NewDelimitedWriter(&answer).WriteMsg(&identifypb.Identify{
+		AgentVersion: &h.agent, Protocols: []string{libp2pwebrtc.SignalingProtocol},
+	})
+	return identifyStream{answer: &answer}, err
+}
+
+type identifyStream struct {
+	network.Stream
+	answer *bytes.Buffer
+}
+
+func (s identifyStream) Read(b []byte) (int, error)      { return s.answer.Read(b) }
+func (s identifyStream) SetReadDeadline(time.Time) error { return nil }
+func (s identifyStream) Reset() error                    { return nil }
 
 type upgradeNetwork struct {
 	network.Network
@@ -171,6 +202,90 @@ func TestNoOfferToAPeerWithoutTheSignalling(t *testing.T) {
 	})
 }
 
+// A peer whose identify has failed is asked again until it answers, and the offers go by the time of its answer.
+func TestFailedIdentifyIsAskedAgain(t *testing.T) {
+	dialled, accepted := upgradeCircuit(network.DirOutbound, true), upgradeCircuit(network.DirInbound, true)
+	direct := upgradeConn{addr: "/ip4/203.0.113.8/udp/5000/webrtc"}
+	const s = time.Second
+
+	for _, tc := range []struct {
+		name   string
+		conns  []network.Conn
+		agent  string
+		silent int            // the requests that get no answer
+		after  time.Duration  // when the connections become the ones of then
+		then   []network.Conn // nil for a peer that is gone
+		asked  []time.Duration
+		offers []madeOffer
+	}{
+		{name: "a node that answers the third request", conns: []network.Conn{dialled}, agent: UnaiverseIdentifyAgent, silent: 2,
+			asked:  []time.Duration{0, 15 * s, 30 * s},
+			offers: []madeOffer{{33 * s, false, 5 * s}, {45*s + 750*time.Millisecond, true, 15 * s}}},
+		{name: "a browser", conns: []network.Conn{accepted}, agent: UnaiverseBrowserAgent,
+			asked: []time.Duration{0}, offers: []madeOffer{{3 * s, false, 5 * s}}},
+		{name: "a peer with a direct connection", conns: []network.Conn{dialled, direct}},
+		{name: "a direct connection between two requests", conns: []network.Conn{dialled}, silent: 100,
+			after: 10 * s, then: []network.Conn{dialled, direct}, asked: []time.Duration{0}},
+		{name: "a peer that is gone", conns: []network.Conn{dialled}, silent: 100, after: 10 * s, asked: []time.Duration{0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				u := newUpgradeTest(t, "m", tc.conns)
+				u.host.agent, u.host.silent = tc.agent, tc.silent
+				u.failIdentify("p")
+				if tc.after > 0 {
+					time.Sleep(tc.after)
+					u.host.network.change(tc.then)
+				}
+				time.Sleep(2 * time.Minute)
+				synctest.Wait()
+				if !slices.Equal(u.host.asked, tc.asked) {
+					t.Errorf("asked at %v, want %v", u.host.asked, tc.asked)
+				}
+				if !slices.Equal(u.offers, tc.offers) {
+					t.Errorf("offers %v, want %v", u.offers, tc.offers)
+				}
+			})
+		})
+	}
+}
+
+// The identify of a second connection fails while the peer is being asked, and that of a third works: there is one round
+// of requests and one of offers, which does not wait for the answer.
+func TestOneRoundOfRequestsPerPeer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		u := newUpgradeTest(t, "m", []network.Conn{upgradeCircuit(network.DirOutbound, true)})
+		u.host.agent, u.host.silent = UnaiverseIdentifyAgent, 1
+		u.failIdentify("p")
+		time.Sleep(time.Second)
+		u.failIdentify("p")
+		time.Sleep(time.Second)
+		u.identify("p", UnaiverseIdentifyAgent, libp2pwebrtc.SignalingProtocol)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if want := []time.Duration{0, 15 * time.Second}; !slices.Equal(u.host.asked, want) {
+			t.Errorf("asked at %v, want %v", u.host.asked, want)
+		}
+		if len(u.offers) != 2 || u.offers[0].at != 5*time.Second {
+			t.Errorf("offers %v, want two, the first after 5 s", u.offers)
+		}
+	})
+}
+
+// The answer of go-libp2p, on a circuit with the limits of our relays.
+func TestAskIdentifyThroughACircuit(t *testing.T) {
+	a := newChatNode(t, libp2p.NoListenAddrs, libp2p.EnableRelay())
+	b := newChatNode(t, libp2p.NoListenAddrs, libp2p.EnableRelay(), libp2p.UserAgent(UnaiverseIdentifyAgent))
+	relayedLink(t, newChatRelay(t, true), a.host, b.host)
+	answer, err := askIdentify(a, b.host.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(answer.GetProtocols(), UnaiverseChatProtocol) || answer.GetAgentVersion() != UnaiverseIdentifyAgent {
+		t.Errorf("agent %q, protocols %v", answer.GetAgentVersion(), answer.GetProtocols())
+	}
+}
+
 // upgradeTest is the service on a fake host, with a transport that never connects. As the swarm does, the transport
 // ends an attempt after 15 s.
 type upgradeTest struct {
@@ -185,7 +300,7 @@ func newUpgradeTest(t *testing.T, self peer.ID, conns []network.Conn) *upgradeTe
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	u := &upgradeTest{t: t, start: time.Now(), host: &upgradeHost{
-		id: self, bus: eventbus.NewBus(), network: &upgradeNetwork{conns: conns},
+		id: self, bus: eventbus.NewBus(), network: &upgradeNetwork{conns: conns}, start: time.Now(),
 	}}
 	err := upgradeRelayedPeers(&NodeInstance{host: u.host, ctx: ctx}, func(ctx context.Context, _ peer.ID, turn bool) error {
 		began := time.Now()
@@ -204,12 +319,23 @@ func newUpgradeTest(t *testing.T, self peer.ID, conns []network.Conn) *upgradeTe
 
 func (u *upgradeTest) identify(pid peer.ID, agent string, protocols ...protocol.ID) {
 	u.t.Helper()
-	emitter, err := u.host.bus.Emitter(new(event.EvtPeerIdentificationCompleted))
+	u.emit(new(event.EvtPeerIdentificationCompleted),
+		event.EvtPeerIdentificationCompleted{Peer: pid, AgentVersion: agent, Protocols: protocols})
+}
+
+func (u *upgradeTest) failIdentify(pid peer.ID) {
+	u.t.Helper()
+	u.emit(new(event.EvtPeerIdentificationFailed), event.EvtPeerIdentificationFailed{Peer: pid})
+}
+
+func (u *upgradeTest) emit(eventType, evt any) {
+	u.t.Helper()
+	emitter, err := u.host.bus.Emitter(eventType)
 	if err != nil {
 		u.t.Fatal(err)
 	}
 	defer emitter.Close()
-	if err := emitter.Emit(event.EvtPeerIdentificationCompleted{Peer: pid, AgentVersion: agent, Protocols: protocols}); err != nil {
+	if err := emitter.Emit(evt); err != nil {
 		u.t.Fatal(err)
 	}
 }

@@ -10,6 +10,10 @@ import (
 	"github.com/libp2p/go-libp2p/core/event"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/libp2p/go-libp2p/p2p/protocol/identify"
+	identifypb "github.com/libp2p/go-libp2p/p2p/protocol/identify/pb"
+	"github.com/libp2p/go-msgio/pbio"
 
 	libp2pwebrtc "unailib/webrtc"
 )
@@ -20,15 +24,37 @@ type offerFunc func(ctx context.Context, pid peer.ID, turn bool) error
 // upgradeRelayedPeers watches for the peers that speak the WebRTC signalling and are reached only through circuits, and
 // tries to make a direct connection to each.
 func upgradeRelayedPeers(ni *NodeInstance, offer offerFunc) error {
-	sub, err := ni.host.EventBus().Subscribe(new(event.EvtPeerIdentificationCompleted))
+	sub, err := ni.host.EventBus().Subscribe([]any{
+		new(event.EvtPeerIdentificationCompleted), new(event.EvtPeerIdentificationFailed),
+	})
 	if err != nil {
 		return err
+	}
+	// A peer is identified again on each new connection and whenever its addresses or protocols change.
+	var upgrading, asking sync.Map
+	upgrade := func(pid peer.ID, protocols []protocol.ID, agent string) {
+		if !slices.Contains(protocols, libp2pwebrtc.SignalingProtocol) || !onlyThroughCircuits(ni, pid) {
+			return
+		}
+		if _, running := upgrading.LoadOrStore(pid, true); running {
+			return
+		}
+		defer upgrading.Delete(pid)
+		upgradeRelayedPeer(ni, pid, agent == UnaiverseBrowserAgent, offer)
+	}
+	askAgain := func(pid peer.ID) {
+		if _, running := asking.LoadOrStore(pid, true); running {
+			return
+		}
+		answer := identifyRelayedPeer(ni, pid)
+		asking.Delete(pid)
+		if answer != nil {
+			upgrade(pid, protocol.ConvertFromStrings(answer.GetProtocols()), answer.GetAgentVersion())
+		}
 	}
 	go func() {
 		defer recoverGoroutine("upgradeRelayedPeers")
 		defer sub.Close()
-		// A peer is identified again on each new connection and whenever its addresses or protocols change.
-		var upgrading sync.Map
 		for {
 			select {
 			case <-ni.ctx.Done():
@@ -37,23 +63,57 @@ func upgradeRelayedPeers(ni *NodeInstance, offer offerFunc) error {
 				if !ok {
 					return
 				}
-				identified := evt.(event.EvtPeerIdentificationCompleted)
-				pid := identified.Peer
-				if !slices.Contains(identified.Protocols, libp2pwebrtc.SignalingProtocol) || !onlyThroughCircuits(ni, pid) {
-					continue
-				}
-				if _, running := upgrading.LoadOrStore(pid, true); running {
-					continue
-				}
 				go func() {
 					defer recoverGoroutine("upgradeRelayedPeer")
-					defer upgrading.Delete(pid)
-					upgradeRelayedPeer(ni, pid, identified.AgentVersion == UnaiverseBrowserAgent, offer)
+					switch evt := evt.(type) {
+					case event.EvtPeerIdentificationCompleted:
+						upgrade(evt.Peer, evt.Protocols, evt.AgentVersion)
+					case event.EvtPeerIdentificationFailed:
+						askAgain(evt.Peer)
+					}
 				}()
 			}
 		}
 	}()
 	return nil
+}
+
+// identifyRelayedPeer asks a peer whose identify has failed who it is, until it answers. It returns nil when the peer is
+// no longer reached only through circuits. go-libp2p asks once on each connection, and on a slow line that can fail.
+func identifyRelayedPeer(ni *NodeInstance, pid peer.ID) *identifypb.Identify {
+	for onlyThroughCircuits(ni, pid) {
+		next := time.After(IdentifyRetryInterval)
+		answer, err := askIdentify(ni, pid)
+		if err == nil {
+			return answer
+		}
+		logger.Debugf("[GO] ⏳ Instance %d: %s was asked again who it is and did not answer: %v", ni.instanceIndex, pid, err)
+		select {
+		case <-next:
+		case <-ni.ctx.Done():
+			return nil
+		}
+	}
+	return nil
+}
+
+// askIdentify makes one identify request, with the time that go-libp2p gives to its own.
+func askIdentify(ni *NodeInstance, pid peer.ID) (*identifypb.Identify, error) {
+	ctx, cancel := context.WithTimeout(ni.ctx, identify.DefaultTimeout)
+	defer cancel()
+	s, err := ni.host.NewStream(network.WithNoDial(network.WithAllowLimitedConn(ctx, "identify"), "identify"), pid, identify.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer s.Reset()
+	deadline, _ := ctx.Deadline()
+	s.SetReadDeadline(deadline)
+	// The protocols and the agent are in the first message. A second one can follow, with the signed addresses alone.
+	answer := new(identifypb.Identify)
+	if err := pbio.NewDelimitedReader(s, 8<<10).ReadMsg(answer); err != nil {
+		return nil, err
+	}
+	return answer, nil
 }
 
 // upgradeRelayedPeer makes the offers of this node to a peer just identified, as long as it has no direct connection.

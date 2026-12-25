@@ -96,6 +96,11 @@ const WebRTCUpgradeWait = 3 * time.Second
 // (WebRTCUpgradeWait and WebRTCDirectStageTimeout). The browser waits as long.
 const WebRTCOppositeOfferWait = 10 * time.Second
 
+// IdentifyRetryInterval is the time from one identify request to the next, toward a relayed
+// peer that has not answered. An answer can take 8 KB, and a circuit of our relays carries
+// 128 KB in its two minutes. The browser asks as often.
+const IdentifyRetryInterval = 15 * time.Second
+
 // PeerConnectionTimeout is the timeout for a single outbound connection attempt to a peer.
 const PeerConnectionTimeout = 30 * time.Second
 
