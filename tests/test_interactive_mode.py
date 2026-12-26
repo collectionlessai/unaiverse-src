@@ -182,3 +182,9 @@ def test_the_link_comes_back_by_itself(mode, screen):
     mode.node.agent.all_agents = {"p": None}
     mode._follow_link()
     assert mode.connected and "Connected to" in screen[-1]
+
+
+def test_help_lists_every_command(mode, screen):
+    _type(mode, "/help")
+    assert len(screen) == len(mode.COMMANDS)
+    assert all(line.startswith(name) for name, line in zip(mode.COMMANDS, screen))

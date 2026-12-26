@@ -40,8 +40,16 @@ class InteractiveMode:
     """The interactive mode of an agent: a person at the keyboard talks with one agent or World at a time, and moves
     from one to another with commands. Connected to nobody, the next who gets in touch becomes the peer."""
 
-    # What is shown to the person
-    COMMANDS = "/join <name>, /leave, /agents, /send <file>, /exit"
+    # What the person can type, and what /help says of it
+    COMMANDS = {
+        "/join <name>": "connects to an agent or World, by name, owner/name or number in the last list",
+        "/leave": "leaves the current agent or World",
+        "/agents": "shows who is connected",
+        "/send <file>": "sends a file or a picture",
+        "/debug": "turns the debug messages of the behaviors on or off",
+        "/help": "shows this list",
+        "/exit": "stops the node"
+    }
 
     def __init__(self, node: Any, peer_id: str | None, is_world: bool, on_ctrl_c: Callable[[], None]) -> None:
         """Starts with the peer that the run was given, if any.
@@ -193,7 +201,10 @@ class InteractiveMode:
         if msg.lower() in ("exit()", "quit()", "/exit"):
             await self._exit()
             return True
-        if msg.lower() == "/leave":
+        if msg.lower() == "/help":
+            for name, meaning in self.COMMANDS.items():
+                log.user(f"{name:12} {meaning}")
+        elif msg.lower() == "/leave":
             await self._leave()
         elif msg.lower() == "/agents":
             for agent_profile in agent.all_agents.values():
@@ -204,7 +215,7 @@ class InteractiveMode:
         elif command == "/join":
             await self._join(argument)
         elif not self.connected:
-            log.user(f"*** Not connected. Commands: {self.COMMANDS} ***")
+            log.user(f"*** Not connected. Commands: {', '.join(self.COMMANDS)} ***")
         elif command == "/send" and argument:
 
             # A file from disk: an image goes as image data, anything else as FILE data (streamed from disk to a peer
@@ -334,7 +345,7 @@ class InteractiveMode:
     async def _start_keyboard(self) -> None:
         """Starts the thread that reads the keyboard, which works from now on, connected or not (async)."""
         log.disable_all_screen()  # Will disable all channels, except the default ones
-        log.user(f"\n*** Interactive mode. Commands: {self.COMMANDS} ***\n")
+        log.user(f"\n*** Interactive mode. Commands: {', '.join(self.COMMANDS)} ***\n")
         self._typed = queue.Queue()  # Create a thread-safe queue for communication
         threading.Thread(target=self._read_keyboard, args=(asyncio.get_running_loop(),), daemon=True).start()
         await asyncio.sleep(1)
