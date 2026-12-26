@@ -14,37 +14,31 @@
 """
 import os
 import sys
-import cv2
 import copy
 import json
-import math
 import time
-import queue
 import types
 import signal
 import asyncio
 import requests
 import threading
-import mimetypes
 import traceback
-from PIL import Image
 from typing import Any
 from datetime import timedelta
 from unaiverse.clock import clock
 from unaiverse.world import World
 from unaiverse.agent import Agent
-from unaiverse.uai import has_fence
 from collections.abc import Callable
 from datetime import datetime, timezone
 from unaiverse.networking.p2p.messages import Msg
 from unaiverse.networking.p2p import P2P, P2PError
-from unaiverse.streams.dataprops import FileContainer
 from unaiverse.networking.node.connpool import NodeConn
 from unaiverse.networking.node.profile import NodeProfile
 from unaiverse.networking.node.inspector import Inspector
 from unaiverse.networking.node.tokens import TokenVerifier
 from unaiverse.utils.inspector_events import inspector_events
 from unaiverse.streams.streams import DataProps, BufferedStream
+from unaiverse.networking.node.interactive import InteractiveMode
 from unaiverse.custom import Custom, GenException, RootServerError
 from unaiverse.networking.session.sess_msg import (WORLD_DISENGAGEMENT,
                                                    LOCAL_ERROR, NOT_IN_ALLOW_LIST, ROLE_INCOMPATIBLE,
@@ -210,10 +204,8 @@ class Node:
         # The world-handoff correlation (public<->world peer-id) now lives in the
         # Coordinator (conn.start_world_handoff / rollback_handoff / complete_world_handoff);
         # Node drives the handoff through those facades and holds no maps.
-        # Interactive-mode options dict (built in run() when interact_mode is on),
-        # surfaced on self so the SessionEvent pump can flip ready_to_interact on
-        # handshake completion. None outside interactive mode.
-        self._interact_mode_opts: dict | None = None
+        # The interactive mode (built in run() when interact_mode is on), None outside it
+        self.interactive: InteractiveMode | None = None
         self.memory_finder = None
         self.world_agent_files = None
         self.world_role_fsms: dict | None = None  # Role -> FSM (JSON string), from the world's grant bundle
@@ -1306,7 +1298,6 @@ class Node:
         # Asking to join a World or connect to an Agent, if specified
         joined_this_world = None
         got_in_touch_with_this_lone_wolf = None
-        waiting_for_lone_wolves = False
         if join_world is not None:
             if isinstance(join_world, str):
                 ret = await self.ask_to_join_world(node_name=join_world, **kwargs)
@@ -1345,8 +1336,6 @@ class Node:
                     self.in_touch_kwargs = ({'node_name': get_in_touch} if isinstance(get_in_touch, str)
                                             else {'addresses': get_in_touch}) | kwargs
                     self.in_touch_peer_id = ret
-        else:
-            waiting_for_lone_wolves = True
 
         # Saving for future reuse
         if self.keep_rejoining and self.joining_world_info is not None:
@@ -1364,104 +1353,11 @@ class Node:
                 log.critical("Invalid number of cycles")
 
             # Interactive mode (useful when chatting with lone wolves)
-            keyboard_queue = None
-            keyboard_listener = None
-            processor_img_stream = None
-            cap = None
-            splash_text_shown = False
-            interact_mode_opts: dict | None = None
-
-            if interact_mode:
-                from prompt_toolkit import prompt
-                from prompt_toolkit.patch_stdout import patch_stdout
-
-                if self.agent is None:
-                    log.critical("Interactive mode is only valid for agents")
-                interact_mode_opts = {
-                    "ready_to_interact": False,
-                }
-                assert isinstance(interact_mode_opts, dict)
-                if got_in_touch_with_this_lone_wolf is not None:
-                    interact_mode_opts["lone_wolf_peer_id"] = got_in_touch_with_this_lone_wolf
-                elif joined_this_world is not None:
-                    interact_mode_opts["world_peer_id"] = joined_this_world
-                elif waiting_for_lone_wolves:
-                    interact_mode_opts["lone_wolf_peer_id"] = None
-
-                # Share the (mutable) dict with the SessionEvent pump so
-                # _on_session_established can flip ready_to_interact when the
-                # handshake completes (same object, mutations are visible here).
-                self._interact_mode_opts = interact_mode_opts
-
-                # Checking if there is an output stream of type image; if so, later the camera will be activated
-                public_streams = "lone_wolf_peer_id" in interact_mode_opts
-                assert self.agent is not None
-                proc_streams = self.agent.owned_streams[self.agent.get_proc_output_net_hash(public=public_streams)]
-                for stream in proc_streams.values():
-                    if processor_img_stream is None and stream.props.is_img():
-                        processor_img_stream = stream
-
-                # Linux only: missing camera? stop processor_img_stream
-                if os.path.exists("/dev") and not os.path.exists(f"/dev/video0"):
-                    processor_img_stream = None
-
-                def is_debug():
-                    return not (sys.gettrace() is None and
-                                not any(env in os.environ for env in ['DEBUGPY_RUNNING', 'PYCHARM_HOSTED']))
-
-                main_loop = asyncio.get_running_loop()
-
-                def keyboard_listener(k_queue):
-                    prev_keyboard_msg = None
-                    with (patch_stdout(raw=True)):  # type: ignore
-                        while True:
-                            webcam_shot = None
-                            keyboard_msg: str | None = None
-                            if not is_debug():
-                                try:
-                                    keyboard_msg = prompt("\n👉 ")  # Get from keyboards
-                                except (KeyboardInterrupt, EOFError):
-
-                                    # While the prompt owns the terminal, Ctrl+C (and Ctrl+D) is a key it
-                                    # reads and raises here, in this thread, not a SIGINT for the main loop:
-                                    # hand it over as the stop request it is, and give the terminal back
-                                    main_loop.call_soon_threadsafe(_request_stop)
-                                    break
-                            else:
-                                if keyboard_msg is None or len(keyboard_msg) == 0:
-                                    if os.path.exists("human_input.txt"):
-                                        with open("human_input.txt", 'r') as file:
-                                            keyboard_msg = file.read().strip()
-                                            if keyboard_msg == prev_keyboard_msg:
-                                                keyboard_msg = None
-                                    if keyboard_msg is None or len(keyboard_msg) == 0:
-                                        continue
-                                    else:
-                                        prev_keyboard_msg = keyboard_msg
-                            if cap is not None:
-                                _ret, got_shot = cap.read()  # Get from webcam
-                                if _ret:
-                                    target_area = 224 * 224
-                                    webcam_shot = Image.fromarray(cv2.cvtColor(got_shot, cv2.COLOR_BGR2RGB))
-                                    width, height = webcam_shot.size
-                                    current_area = width * height
-
-                                    if current_area > target_area:
-                                        scale_factor = math.sqrt(target_area / current_area)
-                                        new_width = int(round(width * scale_factor))
-                                        new_height = int(round(height * scale_factor))
-                                        webcam_shot = webcam_shot.resize((new_width, new_height),
-                                                                         Image.Resampling.LANCZOS)
-
-                            if keyboard_msg is not None and len(keyboard_msg) > 0:
-                                k_queue.put((keyboard_msg, webcam_shot, "whatever"))  # Store in the asynch queue
-
-                            if (keyboard_msg is not None and
-                                    (keyboard_msg.strip() == "exit()" or keyboard_msg.strip() == "quit()")):
-                                break
-
-                keyboard_queue = queue.Queue()  # Create a thread-safe queue for communication
-                keyboard_listener = threading.Thread(target=keyboard_listener, args=(keyboard_queue,), daemon=True)
+            if interact_mode and self.agent is None:
+                log.critical("Interactive mode is only valid for agents")
+            self.interactive = InteractiveMode(self, joined_this_world or got_in_touch_with_this_lone_wolf,
+                                               is_world=joined_this_world is not None,
+                                               on_ctrl_c=_request_stop) if interact_mode else None
 
             if clock.get_cycle() == -1:
 
@@ -1560,11 +1456,11 @@ class Node:
                 await self.__handle_network_connections()
 
                 # Handle (read, execute) received network data/commands
-                await self.__handle_network_messages(interact_mode_opts=interact_mode_opts, kind=kind)
+                await self.__handle_network_messages(kind=kind)
 
             async def _tick_body() -> None:
                 """One HSM tick: live stream data, the keyboard (interactive mode), behave(), the checkpoint (async)."""
-                nonlocal must_quit, splash_text_shown, cap, last_state_save_time
+                nonlocal must_quit, last_state_save_time
 
                 # Stream live data (generated and environmental)
                 log.set_sub("gen")
@@ -1585,73 +1481,8 @@ class Node:
                 if self.node_type is Node.AGENT:
                     assert self.agent is not None
                     assert self.agent.proc_inputs is not None
-                    if (interact_mode and isinstance(interact_mode_opts, dict) and
-                            interact_mode_opts['ready_to_interact']):
-                        public = "lone_wolf_peer_id" in interact_mode_opts
-                        target_peer_id = interact_mode_opts['lone_wolf_peer_id'] \
-                            if public else self.get_world_peer_id()
-                        try:
-                            if not splash_text_shown:
-                                log.disable_all_screen()  # Will disable all channels, except the default ones
-                                splash_text_shown = True
-                                if public:
-                                    self.agent.behav_lone_wolf.update_wildcard(Custom.PARTNER_WILDCARD,
-                                                                               interact_mode_opts['lone_wolf_peer_id'])
-                                    self.agent.behav_lone_wolf.apply_wildcards()
-                                    log.user(f"\n*** Connected to agent "
-                                             f"{interact_mode_opts['lone_wolf_peer_id']} ***")
-                                else:
-                                    log.user(f"\n*** Connected to world {interact_mode_opts['world_peer_id']} ***")
-                                cap = cv2.VideoCapture(0) if processor_img_stream is not None else None
-                                log.user("*** Entering interactive mode [type exit() to quit] ***\n")
-                                assert keyboard_listener is not None
-                                keyboard_listener.start()
-                                await asyncio.sleep(1)
-
-                            # Getting message from keyboard
-                            assert keyboard_queue is not None
-                            msg, image_pil, whatever = keyboard_queue.get_nowait()
-                            msg = msg.strip()
-
-                            if msg.lower() == "exit()" or msg.lower() == "quit()" or msg.lower() == "/exit":
-
-                                # Quit?
-                                must_quit = True
-                                if cap is not None:
-                                    cap.release()
-
-                                if self.agent.in_world():
-                                    await self.leave_world()
-                                connected_peer_ids = list(self.agent.all_agents.keys())
-                                for peer_id in connected_peer_ids:
-                                    await self.purge(peer_id, reason=self._shutdown_reason_for(peer_id))
-                            elif msg.lower() == "/leave":
-                                if self.agent.in_world():
-                                    await self.leave_world()
-                                else:
-                                    await self.leave(target_peer_id)
-                            elif msg.lower() == "/agents":
-                                for _, agent_profile in self.agent.all_agents.items():
-                                    log.user(f"{build_unaid(agent_profile)}")
-                            elif msg.lower().startswith("/send "):
-
-                                # A file from disk: an image goes as image data, anything else as FILE data (streamed
-                                # from disk to a peer that takes file messages)
-                                self.__send_file_from_keyboard(msg[6:].strip().strip("\"'"), public, target_peer_id)
-                            elif msg.lower() == "/debug":
-                                self.agent.behav_lone_wolf.set_debug_messages_active(
-                                    not self.agent.behav_lone_wolf.are_debug_messages_active())
-                                self.agent.behav.set_debug_messages_active(
-                                    not self.agent.behav.are_debug_messages_active())
-                            else:
-
-                                # Writing message in the agent's default-stdin (that is where the human process will
-                                # pick up data, no matter what is the actual stdin from the point of view of the
-                                # interaction)
-                                self.__keyboard_to_stdin(public, target_peer_id, text=msg, img=image_pil,
-                                                         whatever=whatever)
-                        except queue.Empty:
-                            pass  # If nothing has been typed (+ enter)
+                    if self.interactive is not None:
+                        must_quit = await self.interactive.tick()
 
                     # Ordinary behavior (marked, so that a swap of the hosted entity asked meanwhile waits for the end)
                     if not must_quit:
@@ -1893,8 +1724,7 @@ class Node:
 
                                 # One message per stream channel: a stream is consumed at the pace of the ticks, and
                                 # what waits stays in the Go store (which drops its oldest when full)
-                                await self.__handle_network_messages(interact_mode_opts=interact_mode_opts,
-                                                                     kind="streams")
+                                await self.__handle_network_messages(kind="streams")
                                 await _tick_body()
                                 _run_hook()
                                 await self._drain_deferred_agent_ops()
@@ -2268,109 +2098,6 @@ class Node:
         handle, node_name = unaid.split("/", 1)
         return handle, node_name
 
-    def __keyboard_to_stdin(self, public: bool, peer_id: str, text: str | None = None,
-                            img: Image.Image | None = None, file: FileContainer | None = None,
-                            whatever: object | None = None) -> None:
-        """Writes what the person gave in interactive mode in the default stdin of the agent, each piece in the input of
-        its type (text, img, file, and anything else in the input that takes all), where the human processor picks it
-        up, whatever the stdin of the interaction is.
-
-        Args:
-            public: True when talking to a lone wolf, False inside a world.
-            peer_id: The peer the person talks to.
-            text: The text typed, if any.
-            img: The image (a webcam shot, or a picture sent with /send), if any.
-            file: The file sent with /send, if any.
-            whatever: What goes in an input of any other type.
-        """
-        uuid, tag = self.agent.prepare_stdin_if_human(public, peer_id=peer_id)
-        if len(self.agent.stdin) == 0:
-            log.error("Empty stdin!")
-            return
-        if len(self.agent.proc_inputs) == 1:
-            self.agent.stdin.set([text], uuid=uuid, data_tag=tag, force=True)
-            return
-        inputs = []
-        for proc_input in self.agent.proc_inputs:
-            if proc_input.is_text():
-                inputs.append(text)
-            elif proc_input.is_img():
-                inputs.append(img)
-            elif proc_input.is_file():
-                inputs.append(file)
-            else:
-                inputs.append(whatever)
-        self.agent.stdin.set(inputs, uuid=uuid, data_tag=tag, force=True)
-
-    @staticmethod
-    def __shrink_image(image: Image.Image, max_pixels: int) -> Image.Image:
-        """Shrinks a picture so that its area is at most max_pixels pixels, in steps: it is halved while it is still
-        more than twice the target, then resized to the target. The limit is on the area and not on the longest edge,
-        so a panorama and a square photo weigh about the same. A picture already within the limit is returned as it
-        is. A palette picture becomes RGBA and a 1-bit one L, which can be resampled; any other mode is kept.
-
-        Args:
-            image: The picture.
-            max_pixels: The largest area allowed, in pixels.
-
-        Returns:
-            The picture within the limit.
-        """
-        width, height = image.size
-
-        # Both sides shrink by the same factor, so the area shrinks by its square
-        scale = min(1., (max_pixels / (width * height)) ** 0.5)
-        if scale >= 1.:
-            return image
-        target = (max(1, round(width * scale)), max(1, round(height * scale)))
-        shrunk = image
-
-        # Resampling a palette or a 1-bit picture would pick pixels instead of averaging them
-        if shrunk.mode in ('P', '1'):
-            shrunk = shrunk.convert('RGBA' if shrunk.mode == 'P' else 'L')
-        try:
-            while shrunk.width >= 2 * target[0] and shrunk.height >= 2 * target[1]:
-                shrunk = shrunk.reduce(2)
-        except ValueError:
-            pass  # A mode that reduce() does not take (as I;16): one resize from where it is
-        return shrunk.resize(target, Image.Resampling.LANCZOS)
-
-    def __send_file_from_keyboard(self, file_name: str, public: bool, peer_id: str) -> None:
-        """The /send command of interactive mode: sends a file from disk. An image goes as image data (in the img
-        input), anything else as FILE data (in the file input, path-backed, so it is streamed from disk to a peer that
-        takes file messages, and read into the message for any other peer).
-
-        Args:
-            file_name: The file (a path; ~ is expanded).
-            public: True when talking to a lone wolf, False inside a world.
-            peer_id: The peer the person talks to.
-        """
-        path = os.path.abspath(os.path.expanduser(file_name))
-        if not file_name or not os.path.isfile(path):
-            log.error(f"No such file: {file_name}")
-            return
-        has_img = any(p.is_img() for p in self.agent.proc_inputs)
-        has_file = any(p.is_file() for p in self.agent.proc_inputs)
-        mime, _ = mimetypes.guess_type(path)
-        if has_img and mime is not None and mime.startswith("image/"):
-            picture = None
-            try:
-                with Image.open(path) as image:
-                    image.load()
-                    picture = image.copy()
-            except (OSError, ValueError) as e:
-                log.user(f"*** {os.path.basename(path)} is not an image I can read ({e}): sent as a file ***")
-            if picture is not None:
-                picture = Node.__shrink_image(picture, Custom.MAX_IMAGE_PIXELS['sd'])
-                self.__keyboard_to_stdin(public, peer_id, img=picture)
-                log.user(f"*** Sending the picture {os.path.basename(path)} ***")
-                return
-        if not has_file:
-            log.error("This agent has no input of type 'file': it cannot send files")
-            return
-        self.__keyboard_to_stdin(public, peer_id, file=FileContainer.from_path(path))
-        log.user(f"*** Sending the file {os.path.basename(path)} ({os.path.getsize(path)} bytes) ***")
-
     def _offered_profile(self, peer_id: str) -> dict:
         """The profile this node offers in the handshake of a Session (PROFILE_OFFER). While joining a world, the
         options of the join (as role_preference in run(join_world=..., role_preference=...)) travel in it as
@@ -2682,44 +2409,7 @@ class Node:
 
         # Printing messages to screen, if needed (useful when chatting with lone wolves)
         if interact_mode:
-            net_hash = DataProps.normalize_net_hash(msg.channel)
-            if net_hash in self.agent.known_streams:
-                peer_id = DataProps.peer_id_from_net_hash(net_hash)
-                group = DataProps.name_or_group_from_net_hash(net_hash)
-                owner_account = owner_handle(self.agent.all_agents[peer_id].get_static_profile())
-                agent_name = self.agent.all_agents[peer_id].get_static_profile()['node_name']
-                for (user_hash, uuid) in added_data:
-                    if user_hash not in self.agent.known_streams_by_user_hash:
-                        continue
-                    stream_obj = self.agent.known_streams_by_user_hash[user_hash]
-                    data = stream_obj.get(requested_by="print", uuid=uuid)
-                    name = stream_obj.props.get_name()
-                    if data is None:
-                        continue
-                    if stream_obj.props.is_text():
-
-                        # Rendering of protocol blocks happens in the logger, per sink: a message
-                        # that carries one must reach it bare, since a gutter glued to the fence
-                        # lines would make them parse as prose
-                        if has_fence(data):
-                            log.user(f"\n💬 [{owner_account}/{agent_name}.{group}.{name}]\n{data}")
-                        else:
-                            msg = "\n   ｜".join([line[i:i + 120] for line in data.splitlines()
-                                                 for i in range(0, len(line), 120)])
-                            log.user(f"\n💬 [{owner_account}/{agent_name}.{group}.{name}]\n   ｜{msg}")
-                    elif stream_obj.props.is_img():
-                        img = data  # Getting image
-                        filename = f"{net_hash.replace(':', '_')}.{name}.png"
-                        img.save(filename)
-                        log.user(f"\n🖼️ [{owner_account}/{agent_name}.{group}.{name}]\n   "
-                                 f"｜Saved image to {filename})")
-                    else:
-                        msg = stream_obj.props.to_text(data)
-                        msg = "\n   ｜".join([line[i:i + 120] for line in msg.splitlines()
-                                             for i in range(0, len(line), 120)])
-                        log.user(f"\n🗂️ [{owner_account}/{agent_name}.{group}.{name}]\n   "
-                                 f"｜Got a sample of type {stream_obj.props.data_type}, "
-                                 f"tag {stream_obj.get_tag()}\n   ｜{msg}")
+            self.interactive.show_received(msg.channel, added_data)
 
     async def __handle_send_event(self, ev: dict) -> None:
         """Reacts to one event of the send queues, then hands it to the hosted entity (async).
@@ -2759,11 +2449,10 @@ class Node:
                 log.error(f"Handling of the send event {ev} failed: {e}")
         await self._agent_op(_hosted_part)
 
-    async def __handle_network_messages(self, interact_mode_opts: dict | None = None, kind: str = "all") -> None:
+    async def __handle_network_messages(self, kind: str = "all") -> None:
         """Handles and processes all incoming network messages. (async)
 
         Args:
-            interact_mode_opts: A dictionary of options for interactive mode, or None if not in interactive mode.
             kind: What to pop: "all" (one loop for everything, the default), "network" (everything but the streams:
                 the network pass of a node with two tasks) or "streams" (one message per stream channel: its tick).
         """
@@ -2772,7 +2461,7 @@ class Node:
         public_messages, public_session_inbound = await self.conn.get_messages(p2p_name=NodeConn.P2P_PUBLIC,
                                                                                kind=kind)
         world_messages, world_session_inbound = await self.conn.get_messages(p2p_name=NodeConn.P2P_WORLD, kind=kind)
-        interact_mode = interact_mode_opts is not None
+        interact_mode = self.interactive is not None
 
         log.misc("Got " + str(len(public_messages)) + " messages from the public net", sub="pub")
         log.misc("Got " + str(len(world_messages)) + " messages from the world/private net", sub="prv")
@@ -3919,17 +3608,11 @@ class Node:
 
                 # Plain agent connection (the hosted side at the tick boundary when a tick is running).
                 async def _join() -> None:
-                    """Enrols the peer, then arms interactive mode (async)."""
+                    """Enrols the peer (async)."""
                     try:
                         await self.__join_agent(profile=NodeProfile.from_dict(profile_b), peer_id=ev.peer_id)
                     except Exception as e:
                         log.error(f"[session] __join_agent failed for ...{ev.peer_id[-5:]}: {e}")
-
-                    # Interactive lone-wolf mode: the targeted peer we dialed is now
-                    # connected (mirrors the pre-Session AGENT_APPROVAL handler).
-                    opts = self._interact_mode_opts
-                    if isinstance(opts, dict) and 'lone_wolf_peer_id' in opts:
-                        opts['ready_to_interact'] = True
                 await self._agent_op(_join)
             return
 
@@ -3986,14 +3669,6 @@ class Node:
                 ok = await self._join_world_after_session(ev.peer_id, grant)
             except Exception as e:
                 log.error(f"[session] __join_world failed for ...{ev.peer_id[-5:]}: {e}")
-            if ok:
-
-                # Interactive world mode: we are in the world now (mirrors the
-                # pre-Session WORLD_APPROVAL handler). Gated on a successful join
-                # so we never enter the REPL against a world we failed to join.
-                opts = self._interact_mode_opts
-                if isinstance(opts, dict) and 'world_peer_id' in opts:
-                    opts['ready_to_interact'] = True
 
             # Whether or not the join body fully succeeded, the public Session has
             # done its job — retire it: GOAWAY(WORLD_HANDOFF_COMPLETE) on the still-live
@@ -4023,7 +3698,7 @@ class Node:
                 return
             if profile_b is not None and self.node_type is Node.AGENT:
                 async def _enrol() -> None:
-                    """Adds the peer to the hosted entity (purged if refused), then arms interactive mode (async)."""
+                    """Adds the peer to the hosted entity (purged if refused) and to the interactive mode (async)."""
                     added = False
                     try:
                         if await self.hosted.add_agent(peer_id=ev.peer_id,
@@ -4034,15 +3709,8 @@ class Node:
                     except Exception as e:
                         log.error(f"[session] add_agent failed for ...{ev.peer_id[-5:]}: {e}")
 
-                    # Interactive mode waiting for a lone wolf: latch onto the first
-                    # inbound peer and arm interactive mode (mirrors the pre-Session
-                    # PROFILE handler). Only after a successful enrolment.
-                    if added:
-                        opts = self._interact_mode_opts
-                        if (isinstance(opts, dict) and 'lone_wolf_peer_id' in opts and
-                                opts['lone_wolf_peer_id'] is None):
-                            opts['lone_wolf_peer_id'] = ev.peer_id
-                            opts['ready_to_interact'] = True
+                    if added and self.interactive is not None:
+                        self.interactive.called_by(ev.peer_id)
                 await self._agent_op(_enrol)
             return
 
@@ -4290,11 +3958,7 @@ class Node:
                 done = await self.__join_world_agent(**join_kwargs)
             except Exception as e:
                 log.error(f"[session] __join_world failed for ...{ev.peer_id[-5:]}: {e}")
-            if done:
-                opts = self._interact_mode_opts
-                if isinstance(opts, dict) and 'world_peer_id' in opts:
-                    opts['ready_to_interact'] = True
-            else:
+            if not done:
                 await self._failed_join_teardown(ev)
         await self._agent_op(_agent_part, swap=True)
 

@@ -3,11 +3,11 @@ import pytest
 from PIL import Image
 
 from unaiverse.custom import Custom
-from unaiverse.networking.node.node import Node
+from unaiverse.networking.node.interactive import InteractiveMode
 
 pytestmark = pytest.mark.unit
 
-shrink = Node._Node__shrink_image
+shrink = InteractiveMode._shrink_image
 
 
 def test_a_large_photo_is_shrunk_to_the_area_keeping_its_shape():
