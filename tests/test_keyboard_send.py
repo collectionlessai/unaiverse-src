@@ -1,9 +1,10 @@
-"""The keyboard of interactive mode (node.py): what the person types or sends with /send goes in the input of its type
+"""The keyboard of interactive mode (interactive.py): what the person types or sends with /send goes in the input of its type
 of the human processor (text, img, file, all), and /send sends an image as image data, anything else as FILE data."""
 import types
 import pytest
 from PIL import Image
-from unaiverse.networking.node.node import Node
+from unaiverse.networking.node import interactive
+from unaiverse.networking.node.interactive import InteractiveMode
 from unaiverse.streams.dataprops import DataProps, FileContainer
 
 
@@ -31,12 +32,11 @@ def _node(input_types: list[str]) -> types.SimpleNamespace:
 
 
 def _to_stdin(node: types.SimpleNamespace, **kwargs: object) -> None:
-    Node._Node__keyboard_to_stdin(node, True, "peer", **kwargs)
+    InteractiveMode(node, "peer", False, None)._to_stdin(**kwargs)
 
 
 def _send(node: types.SimpleNamespace, path: str) -> None:
-    node._Node__keyboard_to_stdin = lambda *a, **k: Node._Node__keyboard_to_stdin(node, *a, **k)
-    Node._Node__send_file_from_keyboard(node, path, True, "peer")
+    InteractiveMode(node, "peer", False, None)._send_file(path)
 
 
 def test_each_piece_goes_in_the_input_of_its_type():
@@ -79,3 +79,18 @@ def test_send_without_a_file_input_or_a_file_sends_nothing(tmp_path):
     _send(node, str(path))
     _send(node, str(tmp_path / "missing.txt"))
     assert node.agent.stdin.values is None
+
+
+def test_a_received_file_is_shown_with_its_path(monkeypatch):
+    lines = []
+    monkeypatch.setattr(interactive, "log", types.SimpleNamespace(user=lines.append))
+    file = FileContainer(filename="notes.txt", path="/downloads/anna/Mario/notes.txt")
+    props = types.SimpleNamespace(is_text=lambda: False, is_img=lambda: False, is_file=lambda: True,
+                                  get_name=lambda: "file")
+    stream = types.SimpleNamespace(props=props, get=lambda requested_by, uuid: file)
+    profile = types.SimpleNamespace(get_static_profile=lambda: {"node_name": "Mario", "owner_handle": "anna"})
+    agent = types.SimpleNamespace(known_streams={"peer::dm:processor": {}}, all_agents={"peer": profile},
+                                  known_streams_by_user_hash={"peer:file": stream})
+    mode = InteractiveMode(types.SimpleNamespace(agent=agent), "peer", False, None)
+    mode.show_received("peer::dm:me-processor", [("peer:file", "uuid")])
+    assert len(lines) == 1 and "Saved file to /downloads/anna/Mario/notes.txt" in lines[0]
