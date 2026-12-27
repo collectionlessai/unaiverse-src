@@ -243,10 +243,11 @@ class InspectorEvents:
         self.failure_reason = None
         key = (machine_name, fields['action'], 'reason' in fields)
         held = self.held_starts.pop(machine_name, None)
+        same_run = held is not None and key in self.failures and self.failure_starts[key] == held
 
         # Another cause gets an entry of its own, so that a count holds only the failures with that cause. The last
         # entry that a run may have counts all the others
-        if held is not None and key in self.failures and fields['outcome'] == "failed" and (
+        if same_run and fields['outcome'] == "failed" and (
                 fields.get('reason') == self.failures[key].get('reason') or
                 self.failure_causes[key] == InspectorEvents.MAX_CAUSES):
             self.held_errors = []
@@ -271,7 +272,7 @@ class InspectorEvents:
         entry = self.append("action_end", fields)
         if fields['outcome'] == "failed":
             self.taken_failures.discard(key)
-            if held is None or key not in self.failures:
+            if not same_run:
                 self.failure_causes[key] = 0  # A new run
             self.failures[key] = entry
             self.failure_causes[key] += 1

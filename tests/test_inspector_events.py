@@ -488,3 +488,20 @@ def test_log_lines_from_another_thread_keep_ids_unique_while_statuses_take_them(
     ids = [e["id"] for e in taken]
     assert len(ids) > 0 and len(ids) == len(set(ids))
     assert len(ids) + events.dropped <= 2000
+
+
+def test_the_errors_of_a_request_are_not_counted_on_the_one_of_another_peer(harness_clock):
+    """Also when an idle attempt for the second peer comes before its first error."""
+    from types import SimpleNamespace
+    machine = SimpleNamespace(agent=SimpleNamespace())
+    send = SimpleNamespace(id=3, name="send")
+    events = InspectorEvents()
+    events.start()
+
+    for peer, reason in (("anna", "HTTP 500"), ("bob", None), ("bob", "HTTP 500")):
+        events.add_action("action_start", machine, send, state="ready", to="next", requester=peer)
+        if reason is not None:
+            events.note_failure(reason)
+        events.add_action("action_end", machine, send, outcome="failed")
+    rows = [e.get("requester", e.get("reason")) for e in events.entries if e["kind"].startswith("action_")]
+    assert rows == ["anna", "HTTP 500", "bob", None, "bob", "HTTP 500"]
