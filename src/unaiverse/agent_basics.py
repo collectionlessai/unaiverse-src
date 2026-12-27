@@ -2213,24 +2213,23 @@ class AgentBasics:
         assert self.behav is not None
         return self.behav.is_enabled()
 
-    async def send_sample_receipt(self, peer_id: str, net_hash: str, sample_dict: dict[str, dict],
+    async def send_sample_receipt(self, peer_id: str, sample_dict: dict[str, dict],
                                   accepted: list[tuple[str, str]]) -> None:
-        """Tells a peer which stream samples of its message were accepted, if it asked for receipts (async).
+        """Tells a peer which stream samples of its message were accepted, among those that ask for a receipt (async).
 
         Args:
             peer_id: The peer that sent the samples.
-            net_hash: The network hash (channel) they came from; a pubsub one gets no receipt.
             sample_dict: The received samples, as given to get_stream_sample.
             accepted: What get_stream_sample returned for them.
         """
-        if (not accepted or DataProps.is_pubsub_from_net_hash(net_hash) or
-                not self.node_conn.wants_receipts(peer_id)):
-            return
         receipt = {}
         for user_hash, uuid in accepted:
             name = DataProps.name_from_user_hash(user_hash)
-            receipt[name] = {'data_uuid': uuid, 'data_tag': sample_dict[name]['data_tag']}
-        await self.node_conn.send(peer_id, channel_trail=None, content_type=Msg.STREAM_SAMPLE_RECEIPT, content=receipt)
+            if sample_dict[name].get('receipt'):
+                receipt[name] = {'data_uuid': uuid, 'data_tag': sample_dict[name]['data_tag']}
+        if receipt:
+            await self.node_conn.send(peer_id, channel_trail=None, content_type=Msg.STREAM_SAMPLE_RECEIPT,
+                                      content=receipt)
 
     def get_stream_sample(self, net_hash: str,
                           sample_dict: dict[str, dict[str, torch.Tensor | None | int | str]]) \
@@ -2490,6 +2489,10 @@ class AgentBasics:
                             contents_by_uuid[uuid][i][name] = {'data': data,
                                                                'data_tag': data_tag,
                                                                'data_uuid': uuid}
+
+                            # Nobody answers a pubsub sample: its owner would hear from every subscriber
+                            if self.node_conn.asks_receipts and stream.receipts and not stream.is_pubsub():
+                                contents_by_uuid[uuid][i][name]['receipt'] = True
                         contents_data_by_uuid[uuid][name] = data
                         valid_samples_count[uuid] += 1
                     else:
@@ -3450,8 +3453,8 @@ class AgentBasics:
         """Reacts to the receipt of a stream sample that this agent sent: override it in an agent (async).
 
         It comes only to a node created with ask_receipts=True, and only for the direct samples (not pubsub) accepted
-        by a peer that knows the receipts. A missing receipt does not say that the sample is lost, and nothing is sent
-        again. The default does nothing.
+        by a peer that knows the receipts. A stream can opt out (Stream.disable_receipts). A missing receipt does not
+        say that the sample is lost, and nothing is sent again. The default does nothing.
 
         Args:
             peer_id: The peer that accepted the sample.

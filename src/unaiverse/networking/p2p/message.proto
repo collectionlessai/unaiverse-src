@@ -34,6 +34,7 @@ message StreamSample {
   int32 data_tag = 2;
   optional string data_uuid = 3;
   optional double t = 4;  // The time of the sample (clock.get_time() of the sender), read by the inspector
+  optional bool receipt = 5;  // The sender wants a STREAM_SAMPLE_RECEIPT for this sample
 }
 
 message SampleData {

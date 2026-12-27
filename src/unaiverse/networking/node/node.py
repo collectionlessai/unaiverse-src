@@ -134,7 +134,7 @@ class Node:
             send_stats_every: Send the stats update to the world every N seconds.
             save_checkpoint_every: Time interval in seconds to save the hosted entity's state to disk (< 0 not to save).
             ask_receipts: Ask the other nodes for a receipt of each direct stream sample they accept from this node
-                (see the on_sample_receipt hook of the agent).
+                (see the on_sample_receipt hook of the agent). A stream can opt out (Stream.disable_receipts).
         """
 
         # Creating the basic objects/setting the basic references
@@ -435,9 +435,6 @@ class Node:
         if p2p_u.peer_id is None or p2p_w.peer_id is None:
             raise P2PError("P2P node creation did not correctly complete.")
 
-        # The HELLO of every Session tells the peer whether this node wants receipts
-        p2p_u.asks_receipts = p2p_w.asks_receipts = ask_receipts
-
         # Get first node token. This is the first root call that can succeed: it is the
         # only one that bootstraps on the account key (see _request_node_token), while
         # every other route wants a node token we do not have yet. It needs the peer-ids,
@@ -478,6 +475,7 @@ class Node:
                              public_key=self.public_key,
                              token=self.node_token,
                              local_node_id=self.node_id)
+        self.conn.asks_receipts = ask_receipts
 
         # Get first badge token
         if self.node_type is Node.WORLD:
@@ -2685,7 +2683,7 @@ class Node:
             interact_mode: True in interactive mode (text is printed, images are saved).
         """
         added_data = self.agent.get_stream_sample(net_hash=msg.channel, sample_dict=msg.content)
-        await self.agent.send_sample_receipt(msg.sender, msg.channel, msg.content, added_data)
+        await self.agent.send_sample_receipt(msg.sender, msg.content, added_data)
 
         # Printing messages to screen, if needed (useful when chatting with lone wolves)
         if interact_mode:

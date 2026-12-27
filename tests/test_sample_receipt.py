@@ -1,7 +1,7 @@
 """The receipt of a stream sample, and the two hooks that tell what happens to a sample before it leaves.
 
-A node that wants receipts says so in its HELLO (CAP_SAMPLE_RECEIPT). The other node then answers each direct message of
-stream samples it accepted with one STREAM_SAMPLE_RECEIPT, which names the streams with the UUID and the tag of their
+A node created with ask_receipts=True asks for a receipt in each direct sample, except those of the streams that opted
+out. The other node then answers each message with samples it accepted with one STREAM_SAMPLE_RECEIPT, which names the streams with the UUID and the tag of their
 samples: on_sample_receipt runs on the sender. On its side, on_input_read tells that the processor took a sample, and
 on_sample_copied that it got the UUID it leaves with, so that who wrote it can follow it from the input to the receipt.
 """
@@ -9,15 +9,13 @@ import pytest
 import asyncio
 import inproc_harness as harness
 from PIL import Image
-from types import SimpleNamespace
 from unaiverse.agent import Agent
 from unaiverse.clock import clock
 from unaiverse.custom import Custom
+from unaiverse.streams.streams import Stream
 from unaiverse.modules.utils import HumanModule
 from unaiverse.networking.p2p.messages import Msg
 from unaiverse.networking.node.connpool import NodeConn
-from unaiverse.networking.session.session import Session, SessionRole
-from unaiverse.networking.session.sess_msg import CAP_SAMPLE_RECEIPT, CAP_STOP_SENDING
 
 
 @pytest.fixture(autouse=True)
@@ -110,21 +108,12 @@ def _sent(node, content_type):
     return [content for sent_type, content in node.conn.sent if sent_type == content_type]
 
 
-def test_the_hello_says_whether_receipts_are_wanted(bob_conn, bob_peer_id, alice_peer_id):
-    """The flag comes from the transport, as the other capabilities do, and it is off by default."""
-    sess = Session(peer_id=alice_peer_id, role=SessionRole.INITIATOR, p2p=bob_conn, p2p_name=NodeConn.P2P_PUBLIC,
-                   local_peer_id=bob_peer_id, local_node_id="bob", local_profile_factory=lambda peer_id: {})
-    assert not sess._local_capabilities() & CAP_SAMPLE_RECEIPT
-    bob_conn.asks_receipts = True
-    assert sess._local_capabilities() & CAP_SAMPLE_RECEIPT
-
-
-def test_receipts_are_wanted_only_by_the_peers_that_asked():
-    """An older peer, or one without a Session, is not sent a message it cannot read."""
-    caps = {"new": CAP_SAMPLE_RECEIPT | CAP_STOP_SENDING, "old": CAP_STOP_SENDING}
-    sessions = {peer_id: SimpleNamespace(peer_capabilities=bits) for peer_id, bits in caps.items()}
-    conn = SimpleNamespace(_sm_of=lambda peer_id: SimpleNamespace(get_session=sessions.get))
-    assert [NodeConn.wants_receipts(conn, peer_id) for peer_id in ("new", "old", "unknown")] == [True, False, False]
+def test_the_request_of_a_receipt_travels_with_the_sample():
+    """A sample that asks for none keeps the shape it always had, as the ones of an older node."""
+    asking = {"data": "hello", "data_uuid": "u", "data_tag": 1, "receipt": True}
+    content = {"a": asking, "b": {"data": "hello", "data_uuid": "u", "data_tag": 1}}
+    msg = Msg(sender="A-pub", content=content, content_type=Msg.STREAM_SAMPLE, channel="A-pub::dm:x")
+    assert Msg.from_bytes(msg.to_bytes()).content == content
 
 
 def test_a_message_can_be_followed_from_the_input_to_its_receipt(monkeypatch):
@@ -132,7 +121,7 @@ def test_a_message_can_be_followed_from_the_input_to_its_receipt(monkeypatch):
     async def _go():
         """Writes one text to B (async)."""
         node_a, agent_a, node_b, _ = await _person_and_agent(["text"], monkeypatch)
-        node_b.conn.peers_wanting_receipts.add("A-pub")
+        node_a.conn.asks_receipts = True
         written = _write(agent_a, "hello")
         await _ticks(4, node_a, node_b)
 
@@ -150,7 +139,7 @@ def test_a_text_with_a_picture_gets_one_receipt(monkeypatch):
     async def _go():
         """Writes a text and a picture to B (async)."""
         node_a, agent_a, node_b, _ = await _person_and_agent(["text", "img"], monkeypatch)
-        node_b.conn.peers_wanting_receipts.add("A-pub")
+        node_a.conn.asks_receipts = True
         _write(agent_a, "look", Image.new("RGB", (4, 4)))
         await _ticks(4, node_a, node_b)
         assert len(agent_a.receipts) == 1
@@ -167,7 +156,7 @@ def test_no_receipt_for_who_did_not_ask_or_for_what_was_not_accepted(monkeypatch
         await _ticks(4, node_a, node_b)
         assert _sent(node_b, Msg.STREAM_SAMPLE_RECEIPT) == []
 
-        node_b.conn.peers_wanting_receipts.add("A-pub")
+        node_a.conn.asks_receipts = True
         _write(agent_a, "again")
         await _ticks(4, node_a, node_b)
         sample = _sent(node_a, Msg.STREAM_SAMPLE)[-1]
@@ -178,13 +167,50 @@ def test_no_receipt_for_who_did_not_ask_or_for_what_was_not_accepted(monkeypatch
     asyncio.run(_go())
 
 
-def test_a_pubsub_sample_gets_no_receipt(monkeypatch):
+def test_a_stream_can_opt_out_and_change_its_mind(monkeypatch):
+    """The agent decides stream by stream, also for samples that travel in the same message."""
+    async def _go():
+        """Writes a text and a picture to B, first without a receipt for the picture (async)."""
+        node_a, agent_a, node_b, _ = await _person_and_agent(["text", "img"], monkeypatch)
+        node_a.conn.asks_receipts = True
+        pictures = [stream for streams in agent_a.owned_streams.values() for stream in streams.values()
+                    if stream.props.is_img()]
+        for stream in pictures:
+            stream.disable_receipts()
+        _write(agent_a, "look", Image.new("RGB", (4, 4)))
+        await _ticks(4, node_a, node_b)
+        assert len(_sent(node_a, Msg.STREAM_SAMPLE)[-1]) == 2 and len(agent_a.receipts[-1][1]) == 1
+
+        for stream in pictures:
+            stream.enable_receipts()
+        _write(agent_a, "again", Image.new("RGB", (4, 4)))
+        await _ticks(4, node_a, node_b)
+        assert len(agent_a.receipts) == 2 and len(agent_a.receipts[-1][1]) == 2
+    asyncio.run(_go())
+
+
+def test_a_pubsub_sample_asks_for_no_receipt(monkeypatch):
     """The owner of a pubsub stream does not hear from each of its subscribers."""
     async def _go():
-        """Hands B an accepted sample that came from a pubsub channel (async)."""
-        _, _, node_b, agent_b = await _person_and_agent(["text"], monkeypatch)
-        node_b.conn.peers_wanting_receipts.add("A-pub")
-        sample = {"news": {"data": "x", "data_uuid": None, "data_tag": 1}}
-        await agent_b.send_sample_receipt("A-pub", "A-pub::ps:news", sample, [("A-pub:news", None)])
-        assert _sent(node_b, Msg.STREAM_SAMPLE_RECEIPT) == []
+        """A publishes a sample (async)."""
+        node_a, agent_a, _, _ = await _person_and_agent(["text"], monkeypatch)
+        node_a.conn.asks_receipts = True
+        stream = Stream(name="news", pubsub=True, public=True)
+        agent_a.add_stream(stream, owned=True)
+        stream.set("x")
+        published = []
+
+        async def _publish(peer_id, channel, content_type, content=None):
+            """Keeps what is published (async)."""
+            published.append(content)
+            return True
+        monkeypatch.setattr(node_a.conn, "publish", _publish)
+        await agent_a.send_stream_samples()
+        assert [content["news"]["data"] for content in published] == ["x"]
+        assert "receipt" not in published[0]["news"]
     asyncio.run(_go())
+
+
+def test_a_stream_is_created_with_or_without_receipts():
+    """They are on unless the stream says no."""
+    assert Stream(name="chat").receipts and not Stream(name="video", data_type="img", receipts=False).receipts
