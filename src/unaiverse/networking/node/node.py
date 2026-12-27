@@ -75,6 +75,7 @@ class Node:
     AGENT = "agent"  # Artificial agent
     WORLD = "world"  # World agent
 
+    _custom_agent: Agent | None = None  # The agent of the user, when it is of a class of their own
     _closed = False  # Set by aclose, which must run once (class-level: no __init__ needed)
 
     # No two tasks until run_async starts them (class-level, as _closed: shells built without __init__ run inline)
@@ -139,6 +140,12 @@ class Node:
 
         # Creating the basic objects/setting the basic references
         self.hosted = hosted
+
+        # An agent of the user's own class comes back when it leaves a world, with its attributes and methods. A
+        # standard one has nothing of its own to keep: a new one takes its place
+        if isinstance(hosted, Agent) and type(hosted) is not Agent:
+            self._custom_agent = hosted
+
         self.clock = clock  # Backward compatibility
         try:
             clock.create(min_delta=clock_delta)  # Node clock (synch by NTP servers)
@@ -1110,8 +1117,8 @@ class Node:
           * clear the world roster and point pool routing away from the host (``set_world(None)``);
           * drop every remaining in-world agent (``remove_all_world_agents``);
           * clear the world fields of the profile (the persisted mirror);
-          * drop the cached world data and, for a code-hosting WAgent, restore a plain
-            public Agent instance carrying over the pre-world attributes.
+          * drop the cached world data and, for a code-hosting WAgent, restore the custom
+            agent of the user, or a plain public Agent instance, carrying over the attributes.
 
         Gated on ``in_world()`` (the role bit set by a completed join), NOT merely on conn
         holding a host: conn holds the host from handoff-initiate onward, so gating on the
@@ -4335,7 +4342,8 @@ class Node:
         self._maybe_rearm_rejoin_on_failed_join(ev)
 
     async def __leave_world_agent_part(self, host: str) -> None:
-        """The agent part of leave_world: the cached world data go, and a WAgent is replaced by a plain Agent (async).
+        """The agent part of leave_world: the cached world data go, and a WAgent is replaced by the agent of before the
+        world, or by a plain Agent when that one was standard (async).
 
         Args:
             host: The peer-id of the world host that was left.
@@ -4344,7 +4352,7 @@ class Node:
         await self.agent.clear_world_related_data(host)
 
         if self.agent.__class__.__name__ == "WAgent":
-            new_agent = Agent(proc=None)
+            new_agent = self._custom_agent if self._custom_agent is not None else Agent(proc=None)
 
             # Clearing memory
             if self.memory_finder is not None:
