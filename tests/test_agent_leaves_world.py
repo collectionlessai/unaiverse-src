@@ -11,14 +11,18 @@ from unaiverse.clock import clock
 from unaiverse.agent import Agent, action
 from unaiverse.hsm import HybridStateMachine
 from unaiverse.networking.node.node import Node
+from unaiverse.networking.p2p.messages import Msg
 from unaiverse.interaction import Interaction
+from test_sample_receipt import _person_and_agent, _sent, _ticks, _write
 
 _ROLES = ("guest", "keeper")
 _FILES = {f"{role}.py": "from unaiverse.agent import Agent\n"
                         "class WAgent(Agent):\n"
                         "    def __init__(self, *args, **kwargs):\n"
                         "        super().__init__(*args, **kwargs)\n"
-                        "        self.of_the_world = True\n" for role in _ROLES}
+                        "        self.of_the_world = True\n"
+                        "    def hook_proc_tweak_outputs(self, outputs):\n"
+                        "        return ('changed by the world',)\n" for role in _ROLES}
 
 
 @pytest.fixture(autouse=True)
@@ -62,7 +66,8 @@ def _node(cls, monkeypatch):
 def _join(node, role="guest", with_behavior=True, changing_role=False):
     """The agent part of a join, or of a change of role in the world."""
     machine = HybridStateMachine(Agent(proc=None))
-    machine.add_state("idle")
+    machine.add_state("idle", blocking=True)
+    machine.add_transit("idle", "idle", action="nop")
     machine.set_role(role)
     node.world_agent_files = _FILES
     node.world_role_fsms = {name: str(machine) if with_behavior else "" for name in _ROLES}
@@ -131,6 +136,25 @@ def test_a_standard_agent_comes_back_too(monkeypatch):
     assert not hasattr(node.agent, "contacts")
     _leave(node)
     assert node.agent is standard and standard.contacts == ["a peer"]
+
+
+def test_a_world_does_not_change_the_public_answers(monkeypatch):
+    """A person writes in public to an agent before, inside and after a world, whose role changes every output."""
+    async def _go():
+        """Gives back the three answers (async)."""
+        node_a, agent_a, node_b, _ = await _person_and_agent(["text"], monkeypatch)
+        node_b._own_agent, node_b.memory_finder = node_b.agent, None
+        monkeypatch.setattr(node_b, "get_world_peer_id", lambda: "B-world")
+        for move in (lambda: None, lambda: _join(node_b), None):
+            if move is not None:
+                move()
+            else:
+                await node_b._Node__leave_world_agent_part("host")
+            node_b.agent.behav.enable(False)
+            _write(agent_a, "hello")
+            await _ticks(4, node_a, node_b)
+        return [sample["data"] for content in _sent(node_b, Msg.STREAM_SAMPLE) for sample in content.values()]
+    assert asyncio.run(_go()) == ["hello"] * 3
 
 
 @pytest.mark.parametrize("with_behavior", [True, False])
