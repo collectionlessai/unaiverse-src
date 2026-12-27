@@ -551,6 +551,9 @@ class Node:
                                             },
                                    cv=cv)  # Adding CV here
 
+        # The specs of this machine: a profile received from another node is never filled
+        self.profile._fill_missing_specs()
+
         # Sharing node-level info with the hosted entity. The trailing dict was the
         # legacy "agents waiting for ack" queue (never read by the hosted entity);
         # the Session FSM owns that state now, so we pass an empty placeholder.

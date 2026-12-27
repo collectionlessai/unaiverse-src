@@ -156,9 +156,6 @@ class NodeProfile:
         self._profile_last_updated = None  # Will be set by calling _fill_missing_specs or check_and_update_specs
         self._geolocation_cache = {}  # Will be needed to avoid too many IP-related lookups
 
-        # Filling the missing information (machine-level information, specs) that can be automatically extracted
-        self._fill_missing_specs()
-
         # Flag
         self._connections_updated = False
 
@@ -369,7 +366,7 @@ class NodeProfile:
 
         try:
             url = f"http://ip-api.com/json/{ip_address}"
-            response = requests.get(url)
+            response = requests.get(url, timeout=5)
             response.raise_for_status()
             data = response.json()
             if data.get("status") == "success":
@@ -452,6 +449,7 @@ class NodeProfile:
     def _fill_missing_specs(self) -> None:
         """Fills any ``None`` fields in the dynamic profile with current system specs.
 
+        For the profile of this node only: they are the specs of this machine, and finding them takes some web calls.
         Only calls ``_get_current_specs`` if at least one dynamic field is still ``None``.
         Also updates ``_profile_last_updated``.
         """

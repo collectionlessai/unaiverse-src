@@ -482,14 +482,14 @@ func CreateNode(
 	// The /webrtc transport itself needs the host, and is added below. With OnlyWSS there is none: its connections
 	// run on UDP.
 	useWebRTC := cfg.WebRTC.Enabled && !cfg.Network.OnlyWSS
+	dialRanker := rankDefaultRelaysLast
 	if useWebRTC {
 		addrsFactory = libp2pwebrtc.AddrsFactory(addrsFactory)
-		// SwarmOpts replaces the whole list of the swarm options: any other one goes in this same call.
-		options = append(options, libp2p.SwarmOpts(
-			swarm.WithDialRanker(libp2pwebrtc.DialRanker(swarm.DefaultDialRanker)),
-		))
+		dialRanker = libp2pwebrtc.DialRanker(dialRanker)
 	}
 	options = append(options, libp2p.AddrsFactory(addrsFactory))
+	// Every option of the swarm goes in this call: a second SwarmOpts would replace it with no error.
+	options = append(options, libp2p.SwarmOpts(swarm.WithDialRanker(dialRanker)))
 
 	// EnableRelay (the ability to *use* relays) is default, we can explicitly disable it if needed.
 	if !cfg.Relay.EnableClient {
