@@ -657,16 +657,21 @@ class Node:
             that gives it (wait=False).
         """
         if not wait:
-            return self.__root_job("alive", lambda: asyncio.to_thread(self.send_alive, alive))
-        try:
-            response = self.__root("/account/node/alive",
-                                   payload={"node_id": self.node_id,
-                                            "account_token": self.unaiverse_key,
-                                            "alive": alive})
-            return response["was_alive"]
-        except Exception as e:
-            log.error(f"Error while sending alive message to server! [{e}]")
-            return False
+            async def post_and_renew() -> bool:
+                """Sends the message in a thread, then asks for a new token if the answer says so (async).
+
+                Returns:
+                    True when the node was already alive.
+                """
+                response = await asyncio.to_thread(self.__post_alive, alive)
+
+                # The name of the node changed on the server, and the token still has the old one
+                if response.get("renew_token"):
+                    self.get_node_token([self.get_public_peer_id(), self.get_world_peer_id()], wait=False)
+                return response["was_alive"]
+
+            return self.__root_job("alive", post_and_renew)
+        return self.__post_alive(alive)["was_alive"]
 
     def get_node_token(self, peer_ids: list[str], wait: bool = True) -> asyncio.Task | None:
         """Generates and retrieves a node token from the root server, then applies it.
@@ -4539,6 +4544,24 @@ class Node:
             self.__cv_mismatch_logged = True
             log.error("The root server gave a CV and a token that do not match: the profile keeps its CV until the "
                       "next refresh of the token")
+
+    def __post_alive(self, alive: bool) -> dict:
+        """Posts an alive message to the root server (blocking: it runs in a thread when in the background).
+
+        Args:
+            alive: False when the node is not alive anymore.
+
+        Returns:
+            The answer of the root server, or the one of a node that was not alive when the call failed.
+        """
+        try:
+            return self.__root("/account/node/alive",
+                               payload={"node_id": self.node_id,
+                                        "account_token": self.unaiverse_key,
+                                        "alive": alive})
+        except Exception as e:
+            log.error(f"Error while sending alive message to server! [{e}]")
+            return {"was_alive": False}
 
     def __post_dynamic_profile(self, payload: dict) -> None:
         """Posts a dynamic profile to the root server (blocking: it runs in a thread when in the background).
