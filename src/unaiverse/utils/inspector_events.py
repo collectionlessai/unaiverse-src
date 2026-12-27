@@ -30,11 +30,11 @@ class InspectorEvents:
     An action that fails again and again in the same way (an idle agent tries "process" at every tick) gives one
     action_end entry with "count" and "t_last" instead of a pair of entries per attempt. A failure with another cause
     ("reason") starts a new entry, up to MAX_CAUSES: the last one then counts every other failure of the run and carries
-    the latest cause. Each action of each machine has its own run, since an idle machine tries its actions in turn and
-    an agent in a world ticks two machines. Any other entry (a log line, a message, a transition) ends every run so that
-    it stays visible in its place. The error lines do not, because an action that raises writes them at every attempt:
-    those of an attempt that is only counted are left out. A counted entry that a status already took travels again with
-    the same id and the inspector updates its row.
+    the latest cause. The failures without a cause have a run of their own. Each action of each machine has its own run,
+    since an idle machine tries its actions in turn and an agent in a world ticks two machines. Any other entry (a log
+    line, a message, a transition) ends every run so that it stays visible in its place. The error lines do not, because
+    an action that raises writes them at every attempt: those of an attempt that is only counted are left out. A counted
+    entry that a status already took travels again with the same id and the inspector updates its row.
 
     One object serves the whole process (inspector_events below), like the logger, because the hooks sit in classes
     that do not know the node: the machine, the interaction manager and the agent. For this reason the inspection
@@ -74,8 +74,9 @@ class InspectorEvents:
         """Forgets the runs of failures, which the next entry that is not about an action would end anyway."""
         self.starts = {}  # Machine name -> the fields of its last action_start
 
-        # An idle machine tries its actions in turn, so each action has a run of its own. The keys are pairs
-        # (machine name, action id)
+        # An idle machine tries its actions in turn, so each action has a run of its own. The web app hides
+        # the attempts without a cause: they have another run and cannot hide the real errors. The keys are
+        # (machine name, action id, whether the failure has a cause)
         self.failures = {}  # The failed action_end of each action, which may get a count
         self.failure_starts = {}  # The fields of the action_start of that failure
         self.failure_causes = {}  # How many entries, one per cause, the run of each action has
@@ -220,8 +221,8 @@ class InspectorEvents:
 
         # A new attempt: a cause noted for the previous one does not belong to it
         self.failure_reason = None
-        key = (machine_name, fields['action'])
-        if key in self.failures and self.failure_starts[key] == fields:
+        action = (machine_name, fields['action'])
+        if any(key[:2] == action and self.failure_starts[key] == fields for key in self.failures):
             self.held_starts[machine_name] = fields
             return
         self.append("action_start", fields)
@@ -240,17 +241,16 @@ class InspectorEvents:
         if fields['outcome'] == "failed" and self.failure_reason is not None:
             fields['reason'] = self.failure_reason
         self.failure_reason = None
-        key = (machine_name, fields['action'])
+        key = (machine_name, fields['action'], 'reason' in fields)
         held = self.held_starts.pop(machine_name, None)
 
         # Another cause gets an entry of its own, so that a count holds only the failures with that cause. The last
         # entry that a run may have counts all the others
-        if held is not None and fields['outcome'] == "failed" and (
+        if held is not None and key in self.failures and fields['outcome'] == "failed" and (
                 fields.get('reason') == self.failures[key].get('reason') or
                 self.failure_causes[key] == InspectorEvents.MAX_CAUSES):
             self.held_errors = []
             entry = self.failures[key]
-            entry.pop('reason', None)
             if 'reason' in fields:
                 entry['reason'] = fields['reason']
             entry['count'] = entry.get('count', 1) + 1
@@ -271,9 +271,9 @@ class InspectorEvents:
         entry = self.append("action_end", fields)
         if fields['outcome'] == "failed":
             self.taken_failures.discard(key)
-            self.failures[key] = entry
-            if held is None:
+            if held is None or key not in self.failures:
                 self.failure_causes[key] = 0  # A new run
+            self.failures[key] = entry
             self.failure_causes[key] += 1
             self.failure_starts[key] = self.starts.get(machine_name)
         else:

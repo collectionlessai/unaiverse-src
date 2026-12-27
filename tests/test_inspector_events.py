@@ -356,9 +356,10 @@ def test_a_run_of_failures_with_ever_new_causes_stays_short(harness_clock):
     assert [e.get("count", 1) for e in ends] == [1, 1, 1, 1, 546]
     assert ends[-1]["reason"] == "HTTP 500, request 549"
 
-    # A failure without a cause does not keep the cause of another one
+    # A failure without a cause has its own entry and leaves the count of the errors as it is
     _attempt(events, machine, send)
-    assert ends[-1]["count"] == 547 and "reason" not in ends[-1]
+    assert "reason" not in events.entries[-1] and "count" not in events.entries[-1]
+    assert ends[-1]["count"] == 546 and ends[-1]["reason"] == "HTTP 500, request 549"
 
     # Something else ends the run: the next causes have their rows again
     events.add("log", ch="USER", msg="next")
@@ -366,10 +367,25 @@ def test_a_run_of_failures_with_ever_new_causes_stays_short(harness_clock):
     assert events.entries[-1]["reason"] == "timeout" and "count" not in events.entries[-1]
 
 
+def test_the_idle_attempts_of_an_action_do_not_hide_its_errors(harness_clock):
+    """The web app hides the failures without a cause: the errors between them keep their own count."""
+    from types import SimpleNamespace
+    machine = SimpleNamespace(agent=SimpleNamespace())
+    send = SimpleNamespace(id=3, name="send")
+    events = InspectorEvents()
+    events.start()
+
+    for i in range(300):
+        _attempt(events, machine, send, reason="HTTP 500" if i % 10 == 9 else None)
+    ends = [e for e in events.entries if e["kind"] == "action_end"]
+    assert [(e.get("reason"), e["count"]) for e in ends] == [(None, 270), ("HTTP 500", 30)]
+
+
 def test_an_action_that_raises_makes_one_row_although_it_writes_its_error_at_every_attempt(harness_clock, monkeypatch):
     """With the logger on, as in a running node: the error lines of a real @action do not end the run."""
     from types import SimpleNamespace
     from unaiverse.agent import action
+    monkeypatch.delitem(vars(log), "error", raising=False)  # Another test may have left its own there
     monkeypatch.setattr(log, "_Logger__instance", _Logger(name="test", log_dir="/tmp", active=set(), screen=set(),
                                                          no_color=True, file_enabled=False))
     machine = SimpleNamespace(agent=SimpleNamespace())
