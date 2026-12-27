@@ -216,7 +216,11 @@ class Action:
                     for stream in self.system_interaction.owned_streams.values():
                         last_data = stream.get(uuid=Custom.SYSTEM_INTERACTION_UUID)
                         if last_data is not None:
-                            stream.set(last_data, uuid=self.system_interaction.uuid)
+                            tag = stream.get_tag(Custom.SYSTEM_INTERACTION_UUID)
+                            copied = stream.set(last_data, uuid=self.system_interaction.uuid)
+                            if copied is not None:
+                                self.agent.on_sample_copied(Custom.SYSTEM_INTERACTION_UUID, tag,
+                                                            self.system_interaction.uuid, copied.data_tag)
             else:
                 log.error(f"Calling action {self.name}: register_lazy failed, falling back to dummy")
 
