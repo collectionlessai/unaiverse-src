@@ -1,8 +1,8 @@
-"""An agent of the user's own class comes back when it leaves a world.
+"""The agent given to a node comes back when it leaves a world.
 
 Joining a world replaces the agent of the node with one of the world (a WAgent made from the received files). Leaving it
-puts the agent of the user back: its attributes, its methods, and its public behavior running on it. A standard agent
-has nothing of its own to keep, so the node does not hold it: a new one takes its place.
+puts the agent of the user back: its attributes, its methods, and its public behavior running on it. Nothing of the
+world stays on it.
 """
 import pytest
 import asyncio
@@ -46,14 +46,14 @@ class _Mine(Agent):
 
 
 def _node(cls, monkeypatch):
-    """A node with an agent of the given class: the constructor of Node keeps it, here it is done by hand."""
+    """A node with an agent of the given class: the constructor of Node keeps its agent, here it is done by hand."""
     build = Agent if cls is Agent else (lambda **kwargs: cls(["a peer"], **kwargs))
     monkeypatch.setattr(harness, "Agent", build)
     conn = harness.InProcNodeConn("node-A", "A-pub", "A-world", harness.InProcSwitchboard())
     node, agent = harness.build_real_agent_node("A-pub", proc=lambda text: text, proc_inputs=["text"],
                                                 proc_outputs=["text"], conn=conn, node_id="node-A",
                                                 world_peer_id="A-world")
-    node._custom_agent = None if cls is Agent else agent
+    node._own_agent = agent
     node.memory_finder = None
     monkeypatch.setattr(node, "get_world_peer_id", lambda: "A-world")
     return node, agent
@@ -123,23 +123,40 @@ def test_what_the_agent_learned_in_the_world_comes_back_with_it(monkeypatch):
     assert mine.last_sent_interaction == "set in the world" and "met in the world" in mine.all_agents
 
 
-def test_a_standard_agent_is_not_kept(monkeypatch):
-    """A new one takes its place, as it always did."""
+def test_a_standard_agent_comes_back_too(monkeypatch):
+    """With what the user added to it from outside."""
     node, standard = _node(Agent, monkeypatch)
+    standard.contacts = ["a peer"]
     _join(node)
+    assert not hasattr(node.agent, "contacts")
     _leave(node)
-    assert type(node.agent) is Agent and node.agent is not standard
+    assert node.agent is standard and standard.contacts == ["a peer"]
 
 
-def test_the_node_keeps_only_an_agent_of_another_class(monkeypatch):
-    """The constructor of Node says which agent is kept: here it stops right after that."""
+@pytest.mark.parametrize("with_behavior", [True, False])
+def test_nothing_of_the_world_stays_on_the_agent(monkeypatch, with_behavior):
+    """What the world counted would go to the next world; the rest is what the agent of the world had when it left."""
+    node, mine = _node(_Mine, monkeypatch)
+    _join(node, with_behavior=with_behavior)
+    of_the_world = node.agent
+    of_the_world.stats.store_stat("state", "in the world", group_key="A-world", timestamp=1)
+    assert of_the_world.stats.get_payload_for_world(clear_buffer=False) != []
+    _leave(node)
+    assert mine.stats.get_payload_for_world(clear_buffer=False) == []
+
+    # The attributes that every agent has: only these four are not the ones of the agent of the world
+    different = {name for name in vars(Agent(proc=None)) if vars(mine)[name] is not vars(of_the_world)[name]}
+    assert different <= {"stats", "behav", "world_profile", "world_role_fsms"}
+
+
+def test_the_constructor_keeps_the_agent(monkeypatch):
+    """Whatever happens next to the one that the node hosts."""
     def _stop(*args, **kwargs):
         """The first thing the constructor does next."""
         raise InterruptedError
 
     monkeypatch.setattr(clock, "create", _stop)
-    for agent, is_kept in ((Agent(proc=None), False), (_Mine([], proc=None), True)):
-        node = Node.__new__(Node)
-        with pytest.raises(InterruptedError):
-            node.__init__(agent, node_name="A")
-        assert (node._custom_agent is agent) == is_kept
+    agent, node = Agent(proc=None), Node.__new__(Node)
+    with pytest.raises(InterruptedError):
+        node.__init__(agent, node_name="A")
+    assert node._own_agent is agent
