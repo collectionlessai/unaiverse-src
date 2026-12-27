@@ -6,6 +6,7 @@ world stays on it.
 """
 import pytest
 import asyncio
+import test_sample_receipt
 import inproc_harness as harness
 from unaiverse.clock import clock
 from unaiverse.agent import Agent, action
@@ -139,21 +140,27 @@ def test_a_standard_agent_comes_back_too(monkeypatch):
 
 
 def test_a_world_does_not_change_the_public_answers(monkeypatch):
-    """A person writes in public to an agent before, inside and after a world, whose role changes every output."""
+    """A person writes to a standard agent before, inside and after a world, whose role changes every output."""
+    monkeypatch.setattr(test_sample_receipt, "_Watched", Agent)
+
     async def _go():
         """Gives back the three answers (async)."""
-        node_a, agent_a, node_b, _ = await _person_and_agent(["text"], monkeypatch)
-        node_b._own_agent, node_b.memory_finder = node_b.agent, None
-        monkeypatch.setattr(node_b, "get_world_peer_id", lambda: "B-world")
-        for move in (lambda: None, lambda: _join(node_b), None):
-            if move is not None:
-                move()
-            else:
-                await node_b._Node__leave_world_agent_part("host")
-            node_b.agent.behav.enable(False)
-            _write(agent_a, "hello")
-            await _ticks(4, node_a, node_b)
-        return [sample["data"] for content in _sent(node_b, Msg.STREAM_SAMPLE) for sample in content.values()]
+        person, agent_of_person, node, node._own_agent = await _person_and_agent(["text"], monkeypatch)
+        node.memory_finder = None
+        monkeypatch.setattr(node, "get_world_peer_id", lambda: "B-world")
+
+        async def _ask():
+            """The person writes, and the agent answers (async)."""
+            node.agent.behav.enable(False)
+            _write(agent_of_person, "hello")
+            await _ticks(4, person, node)
+
+        await _ask()
+        _join(node)
+        await _ask()
+        await node._Node__leave_world_agent_part("host")
+        await _ask()
+        return [sample["data"] for content in _sent(node, Msg.STREAM_SAMPLE) for sample in content.values()]
     assert asyncio.run(_go()) == ["hello"] * 3
 
 
