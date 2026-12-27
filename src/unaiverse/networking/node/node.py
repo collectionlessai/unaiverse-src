@@ -31,7 +31,6 @@ from PIL import Image
 from typing import Any
 from datetime import timedelta
 from unaiverse.clock import clock
-from unaiverse.stats import Stats
 from unaiverse.world import World
 from unaiverse.agent import Agent
 from unaiverse.uai import has_fence
@@ -140,7 +139,6 @@ class Node:
 
         # Creating the basic objects/setting the basic references
         self.hosted = hosted
-        self._own_agent = hosted  # A world replaces the agent: this one comes back when it leaves, with all it had
         self.clock = clock  # Backward compatibility
         try:
             clock.create(min_delta=clock_delta)  # Node clock (synch by NTP servers)
@@ -1112,8 +1110,8 @@ class Node:
           * clear the world roster and point pool routing away from the host (``set_world(None)``);
           * drop every remaining in-world agent (``remove_all_world_agents``);
           * clear the world fields of the profile (the persisted mirror);
-          * drop the cached world data and, for a code-hosting WAgent, restore the agent the
-            node was created with, carrying over the attributes.
+          * drop the cached world data and, for a code-hosting WAgent, restore a plain
+            public Agent instance carrying over the pre-world attributes.
 
         Gated on ``in_world()`` (the role bit set by a completed join), NOT merely on conn
         holding a host: conn holds the host from handoff-initiate onward, so gating on the
@@ -4337,8 +4335,7 @@ class Node:
         self._maybe_rearm_rejoin_on_failed_join(ev)
 
     async def __leave_world_agent_part(self, host: str) -> None:
-        """The agent part of leave_world: the cached world data go, and the agent of before the world takes the place
-        of a WAgent (async).
+        """The agent part of leave_world: the cached world data go, and a WAgent is replaced by a plain Agent (async).
 
         Args:
             host: The peer-id of the world host that was left.
@@ -4347,8 +4344,7 @@ class Node:
         await self.agent.clear_world_related_data(host)
 
         if self.agent.__class__.__name__ == "WAgent":
-            new_agent = self._own_agent
-            new_agent.stats = Stats(is_world=False)  # The agent of the world may have written on the ones it had
+            new_agent = Agent(proc=None)
 
             # Clearing memory
             if self.memory_finder is not None:
