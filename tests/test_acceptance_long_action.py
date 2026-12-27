@@ -160,6 +160,7 @@ def _run(action_s: float, root_keys: tuple) -> dict:
     hosted = _LongActionHosted(action_s)
     node.hosted = node.agent = hosted
     node.run_hook = None
+    node._Node__root_jobs = {}  # The shell skips Node.__init__, and the network loop reads it
     node.last_alive_time = clock.get_time()  # No alive message to the root
     node.get_public_addresses = lambda: [f"/ip4/10.0.0.1/tcp/4001/p2p/{NODE_PEER}"]
     node.get_world_addresses = lambda: [f"/ip4/10.0.0.1/tcp/4002/p2p/{NODE_PEER}-w"]
