@@ -1031,14 +1031,8 @@ func DisconnectFrom(
 
 	conns := ni.host.Network().ConnsToPeer(pid)
 
-	// Reset all underlying streams before dropping connections
-	for _, conn := range conns {
-		for _, s := range conn.GetStreams() {
-			_ = s.Reset()
-		}
-	}
-
-	// Close network connections
+	// Close network connections. ClosePeer also resets their streams, after the close. A reset made before it would
+	// end the pubsub stream while the connection still looks open, and the pubsub of the peer would dial back
 	closedNetworkConn := false
 	if len(conns) > 0 {
 		logger.Debugf("[GO]   - Instance %d: Closing %d active network connection(s) to peer %s...\n", ni.instanceIndex, len(conns), pid)
