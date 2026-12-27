@@ -245,8 +245,7 @@ def test_world_session_goaway_triggers_full_world_leave():
         assert getattr(conn, "removed_all_world_agents", 0) == 1
         assert node.hosted.world_data_clears == 1
         assert node.hosted.accepted_roles[-1] == Agent.ROLE_PUBLIC
-        assert node.hosted.behav.actionable is node.hosted
-        assert node.hosted.im.agent is node.hosted
+        assert node.hosted.world_class_drops == 1
 
         # A later terminal event for the same peer must NOT re-run the leave
         # (world_peer_id is gone): it falls back to the plain purge path.

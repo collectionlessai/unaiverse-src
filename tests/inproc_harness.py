@@ -327,6 +327,9 @@ class InProcNodeConn:
     def set_world(self, world_peer_id: str | None) -> None:
         self._world_node_peer_id = world_peer_id
 
+    def is_public(self, peer_id: str) -> bool:
+        return self.get_pool_of(peer_id) in NodeConn.PUBLIC
+
     def get_pool_of(self, peer_id: str) -> str | None:
         return self.peer_id_to_pool_name.get(peer_id)
 

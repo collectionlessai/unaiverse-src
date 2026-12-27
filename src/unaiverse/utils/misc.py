@@ -640,8 +640,8 @@ class InMemoryFinder(importlib.abc.MetaPathFinder):
             pass
 
 
-def load_agent_in_memory(py_files: dict[str, str], role: str, **init_kwargs: Any) -> tuple[Any, InMemoryFinder]:
-    """Instantiate a ``WAgent`` from an in-memory Python source tree.
+def load_agent_class_in_memory(py_files: dict[str, str], role: str) -> tuple[type, InMemoryFinder]:
+    """Load the class ``WAgent`` of a role from an in-memory Python source tree.
 
     The file ``{role}.py`` (at the root of *py_files*) is imported as the
     agent's main module.  Any ``import`` statements inside it are resolved
@@ -652,18 +652,15 @@ def load_agent_in_memory(py_files: dict[str, str], role: str, **init_kwargs: Any
         py_files: Dict mapping relative paths to source text (as produced by
             ``collect_py_files``).
         role: Role name; ``{role}.py`` is the entry-point module.
-        **init_kwargs: Keyword arguments forwarded to ``WAgent.__init__``
-            (e.g. ``proc=None``).
 
     Returns:
-        A ``(agent_instance, finder)`` tuple.  The caller **must** keep
-        *finder* alive as long as the agent is in use, and call
-        ``finder.cleanup()`` when the agent is destroyed.
+        A ``(class, finder)`` tuple.  The caller **must** keep *finder* alive
+        as long as the class is in use, and call ``finder.cleanup()`` when it
+        is not anymore.
 
     Raises:
         KeyError: If ``{role}.py`` is not present in *py_files*.
-        Exception: Any exception raised during module execution or
-            ``WAgent.__init__``.
+        Exception: Any exception raised during module execution.
     """
     if f'{role}.py' not in py_files:
         raise GenException(f"No source file '{role}.py' found in the received module set "
@@ -675,12 +672,12 @@ def load_agent_in_memory(py_files: dict[str, str], role: str, **init_kwargs: Any
 
     try:
         mod = importlib.import_module(f'{namespace}.{role}')
-        agent = mod.WAgent(**init_kwargs)
+        role_class = mod.WAgent
     except Exception:
         finder.cleanup()
         raise
 
-    return agent, finder
+    return role_class, finder
 
 
 def prepare_app_dir(app_name: str = "unaiverse") -> str:

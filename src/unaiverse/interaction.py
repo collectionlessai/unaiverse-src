@@ -1552,16 +1552,20 @@ class InteractionManager:
 
                 # Running callback method, if any
                 if interaction.callback is not None:
-                    callback_method = getattr(self.agent, interaction.callback)
                     self.agent.behav_lone_wolf.enable(False)
                     self.agent.behav.enable(False)
-                    if interaction.requester in self.agent.public_agents:
-                        self.agent.behav_lone_wolf.enable(True)
-                    else:
-                        if self.agent.in_world():
-                            self.agent.behav.enable(True)
 
-                    await callback_method(interaction=interaction)  # "Calling callback!"
+                    # What this agent asked on the public network has its public peer ID as requester
+                    public = (interaction.requester in self.agent.public_agents or
+                              interaction.requester == self.agent.get_peer_ids()[0])
+                    if public:
+                        self.agent.behav_lone_wolf.enable(True)
+                    elif self.agent.in_world():
+                        self.agent.behav.enable(True)
+
+                    with self.agent.side(public):
+                        callback_method = getattr(self.agent, interaction.callback)
+                        await callback_method(interaction=interaction)  # "Calling callback!"
 
                     self.agent.behav_lone_wolf.enable(False)
                     self.agent.behav.enable(False)

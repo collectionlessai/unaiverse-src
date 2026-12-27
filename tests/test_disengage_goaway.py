@@ -21,6 +21,7 @@ SessionManager, no transport. The raw coroutines are driven via
 resolves agent refs, both unwanted here) and via ``Node.purge`` bound to a fake node.
 """
 import asyncio
+import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -211,7 +212,7 @@ def test_disengage_disconnect_too_propagates_world_disengagement_reason():
 def _fake_node():
     return SimpleNamespace(
         conn=SimpleNamespace(drop_peer=AsyncMock(return_value=[])),
-        hosted=SimpleNamespace(remove_agent=AsyncMock()),
+        hosted=SimpleNamespace(remove_agent=AsyncMock(), side_of=lambda peer_id: contextlib.nullcontext()),
         _dispatch_session_event=AsyncMock(),
         _agent_op=lambda fn, swap=False: fn(),  # No tick running: the hosted part at once
         inspector_session_peers=set(),

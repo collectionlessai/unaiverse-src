@@ -36,6 +36,7 @@ from unaiverse.streams.streamproxy import StreamProxy
 from unaiverse.networking.node.connpool import NodeConn
 from unaiverse.networking.node.profile import NodeProfile
 from unaiverse.streams.streams import Stream, BufferedStream
+from contextlib import contextmanager, AbstractContextManager
 from unaiverse.utils.inspector_events import inspector_events
 from unaiverse.networking.session.sess_msg import LOCAL_ERROR
 from unaiverse.streams.dataprops import DataProps, StreamType, TensorLabels
@@ -45,8 +46,8 @@ from unaiverse.uai import (MAX_INBOX_PEERS, MAX_OUTPUT_BYTES, VIA_BLOCK, VIA_FRE
                                 read_answer, reprompt_person, retry_prompt)
 from unaiverse.interaction import Interaction, InteractionManager, InteractionStatus, CompletionReason
 from unaiverse.modules.utils import AgentProcessorChecker, ModuleWrapper, HumanModule, has_human_processor
-from unaiverse.utils.misc import (GenException, FileTracker, collect_py_files, load_agent_in_memory, pack_py_files,
-                                  unpack_py_files, prune_to_import_closure, build_unaid)
+from unaiverse.utils.misc import (GenException, FileTracker, collect_py_files, load_agent_class_in_memory,
+                                  pack_py_files, unpack_py_files, prune_to_import_closure, build_unaid)
 
 
 _STEPWISE_RETRY_TIMEOUT_S = 60.0  # Default budget for a single stepwise computation
@@ -113,6 +114,12 @@ class AgentBasics:
 
     # The type associated to a human: it is not exploited at a node-level, only at agent level
     HUMAN = "human"  # Human agent
+
+    # Set on the agent while it is in a world (see take_world_class)
+    __own_class: type | None = None  # Its class out of the world
+    __own_attributes: frozenset = frozenset()  # The names of the attributes it had before joining
+    __world_class: type | None = None  # The class of its role in the world
+    __on_public_side = False  # Which of the two classes it has now (see side)
 
     def __init__(self,
                  proc: ModuleWrapper | torch.nn.Module | Callable | str | None,
@@ -282,13 +289,85 @@ class AgentBasics:
             self.set_policy_filter(self.policy_filter_lone_wolf, public=True)
 
             # PrivatE HSM: Setting an empty HSM as default is not provided (private/world)
-            self.behav = HybridStateMachine(self, policy=self.policy_default)
-            self.behav.add_state("empty")
+            self.__set_empty_world_behavior()
 
         else:
             self.is_world = True
             if self.world_folder is None:
                 raise GenException("No world folder was indicated (world_folder argument)")
+
+    def take_world_class(self, role_class: type) -> None:
+        """Gives to this agent the class of its role in a world, at the join or at a change of role.
+
+        The agent stays the same object. The constructor of the role runs on it, to create the attributes of the role:
+        an attribute that the agent already has keeps its value. The ones of the previous role that the new one does not
+        have go away.
+
+        Args:
+            role_class: The class of the role (the WAgent of the received files).
+        """
+        class_before, before = self.__class__, dict(vars(self))
+        own_class = self.__own_class or class_before
+        own_attributes = self.__own_attributes or frozenset(before)
+        try:
+            self.__keep_attributes(own_attributes)
+
+            # The class of the role alone: the constructor of the user's class already ran, and may want arguments
+            self.__class__ = role_class
+            self.__init__(proc=None)
+
+            # What the world does not override is then the one of the user's class, and not of Agent
+            self.__class__ = type(role_class.__name__, (role_class, own_class), {"__module__": role_class.__module__})
+        except Exception:
+            self.__class__ = class_before
+            vars(self).clear()
+            vars(self).update(before)
+            raise
+        for name, value in before.items():
+            if hasattr(self, name):
+                vars(self)[name] = value
+        self.__own_class, self.__own_attributes, self.__world_class = own_class, own_attributes, self.__class__
+        self.__set_side(self.__on_public_side)
+
+    def drop_world_class(self) -> None:
+        """Gives back to this agent its own class, when it leaves a world: of its attributes, only the ones that it had
+        before joining stay, and the behavior, the statistics and the profile of the world go away."""
+        if self.__own_class is not None:
+            self.__class__ = self.__own_class
+            self.__keep_attributes(self.__own_attributes)
+        self.__set_empty_world_behavior()
+        self.stats = Stats(is_world=False)
+        self.world_profile = None
+        self.world_role_fsms = None
+
+    @contextmanager
+    def side(self, public: bool) -> Generator[None, None, None]:
+        """In a world, runs what is in the "with" block with the methods of the agent's own class (public side) or with
+        the ones of the world (private side, the default out of any block). Out of a world, nothing changes.
+
+        Use it where nothing else can use the agent at the same time: in a tick, or in an operation of the node on the
+        agent (Node._agent_op).
+
+        Args:
+            public: True for the public side.
+        """
+        side_before = self.__on_public_side
+        self.__set_side(public)
+        try:
+            yield
+        finally:
+            self.__set_side(side_before)
+
+    def side_of(self, peer_id: str) -> AbstractContextManager:
+        """The side (see side) of what is about a peer.
+
+        Args:
+            peer_id: The peer.
+
+        Returns:
+            The context manager to use in a "with".
+        """
+        return self.side(public=peer_id in self.public_agents or self.node_conn.is_public(peer_id))
 
     def stepwise(self, interaction: Interaction | None, make_gen: Callable[..., Generator], /, *args: Any,
                  retry_timeout: float = _STEPWISE_RETRY_TIMEOUT_S, **kwargs: Any) -> tuple[bool, Any]:
@@ -845,7 +924,8 @@ class AgentBasics:
 
                     # Creating a dummy agent which supports the actions of the following state machines
                     try:
-                        dummy_agent, dummy_agent_memory_finder = load_agent_in_memory(agent_files, role, proc=None)
+                        role_class, dummy_agent_memory_finder = load_agent_class_in_memory(agent_files, role)
+                        dummy_agent = role_class(proc=None)
                         loaded_roles = dummy_agent.CUSTOM_ROLES
                         dummy_agent.CUSTOM_ROLES = self.CUSTOM_ROLES
                     except Exception as e:
@@ -2006,7 +2086,8 @@ class AgentBasics:
             self.stdin.bind(self.__proc_in_streams_by_user_hash_pub, uuid=Custom.SYSTEM_INTERACTION_UUID)
             self.stdout.bind(self.__proc_streams_by_user_hash_pub, uuid=Custom.SYSTEM_INTERACTION_UUID)
             self.stdext.bind(self.__env_streams_by_user_hash_pub, uuid=Custom.SYSTEM_INTERACTION_UUID)
-            await self.behav_lone_wolf.act()
+            with self.side(public=True):
+                await self.behav_lone_wolf.act()
             self.behav_lone_wolf.enable(False)
 
         log.set_sub("gen")
@@ -2526,9 +2607,10 @@ class AgentBasics:
                                   f"Sending samples of {net_hash} by direct message to {recipient}...")
                         content = contents[i]
                         for name in content.keys():
-                            content[name]['data'] = self.hook_before_sending_sample(content_data[name],
-                                                                                    content[name]['data_tag'],
-                                                                                    net_hash, name, recipient)
+                            with self.side(public=streams_dict[name].is_public()):
+                                content[name]['data'] = self.hook_before_sending_sample(content_data[name],
+                                                                                        content[name]['data_tag'],
+                                                                                        net_hash, name, recipient)
                             log.debug(f"[send_stream_samples] "
                                       f"(data_tag={content[name]['data_tag']}, data_uuid={uuid}, "
                                       f"data is None?={content[name]['data'] is None})")
@@ -2562,9 +2644,10 @@ class AgentBasics:
                     interaction = interactions_by_uuid[uuid]
 
                     for name in content.keys():
-                        content[name]['data'] = self.hook_before_sending_sample(content_data[name],
-                                                                                content[name]['data_tag'],
-                                                                                net_hash, name, None)
+                        with self.side(public=streams_dict[name].is_public()):
+                            content[name]['data'] = self.hook_before_sending_sample(content_data[name],
+                                                                                    content[name]['data_tag'],
+                                                                                    net_hash, name, None)
                         log.debug(
                             f"[send_stream_samples] (data_tag={content[name]['data_tag']}, data_uuid={uuid}, "
                             f"data is None?={content[name]['data'] is None}")
@@ -3202,28 +3285,6 @@ class AgentBasics:
                 except AttributeError:
                     continue  # Skip read-only attributes
 
-    def reset_agent_status_attrs(self) -> None:
-        """Resets attributes that represent the status of the agent, assuming to be the ones that start with '_'."""
-        for attr_name in dir(self):
-            if (attr_name.startswith("_") and not attr_name.startswith("__") and not attr_name.startswith("_Agent")
-                    and not attr_name.startswith("_WAgent") and not attr_name.startswith("_AgentBasics")):
-                try:
-                    value = getattr(self, attr_name)
-                    if isinstance(value, list):
-                        setattr(self, attr_name, [])
-                    elif isinstance(value, set):
-                        setattr(self, attr_name, set())
-                    elif isinstance(value, dict):
-                        setattr(self, attr_name, {})
-                    elif isinstance(value, int):
-                        setattr(self, attr_name, 0)
-                    elif isinstance(value, float):
-                        setattr(self, attr_name, 0.)
-                    elif isinstance(value, bool):
-                        setattr(self, attr_name, False)
-                except AttributeError:
-                    continue  # Skip read-only attributes
-
     def streams_to_str(self) -> str:
         """Return a formatted string listing all known streams, marking owned ones with an asterisk.
 
@@ -3671,6 +3732,30 @@ class AgentBasics:
         else:
             self.im.unregister(interaction)
             return None
+
+    def __set_empty_world_behavior(self) -> None:
+        """The behavior in the private/world net before joining a world: a machine with nothing to do."""
+        self.behav = HybridStateMachine(self, policy=self.policy_default)
+        self.behav.add_state("empty")
+
+    def __keep_attributes(self, names: frozenset) -> None:
+        """Deletes the attributes of this agent that are not in the given names.
+
+        Args:
+            names: The names of the attributes to keep.
+        """
+        for name in set(vars(self)) - names:
+            del vars(self)[name]
+
+    def __set_side(self, public: bool) -> None:
+        """Changes the class of this agent, if it is in a world (see side).
+
+        Args:
+            public: True for its own class, False for the one of the world.
+        """
+        self.__on_public_side = public
+        if self.__world_class is not None:
+            self.__class__ = self.__own_class if public else self.__world_class
 
     async def __remove_all_world_related_agents(self) -> None:
         """Remove all world-related agents (masters and regular agents) from the agent's known lists (async)."""

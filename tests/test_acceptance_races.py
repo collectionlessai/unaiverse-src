@@ -136,7 +136,7 @@ def test_a_role_change_during_an_action_swaps_the_agent_only_at_the_boundary() -
         conn.set_world(WORLD_HOST)
         node.get_world_peer_id = lambda: NODE_PEER + "-w"
         swaps = []
-        node._Node__replace_agent_instance_by_role = lambda role, **kw: swaps.append(role)
+        node._Node__set_agent_role = lambda role, **kw: swaps.append(role)
         _plant(conn, Msg(sender=WORLD_HOST, content_type=Msg.ROLE_SUGGESTION,
                          content={"peer_id": NODE_PEER + "-w", "role": 5},
                          channel=f"{WORLD_HOST}::dm:{NODE_PEER}-{Msg.ROLE_SUGGESTION}", piggyback="nodeid0"))
