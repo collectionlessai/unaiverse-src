@@ -275,8 +275,13 @@ class Action:
         interaction.inc_step_idx()
 
         # Calling the method here, on the current agent (joining or leaving a world replaces the agent). The method is
-        # still the one the action was created with: what a world overrides does not change the public behavior
-        ret = await self.__fcn.__func__(self.agent, **actual_args)
+        # still the one the action was created with: what a world overrides does not change the public behavior.
+        # A method of a custom agent stays on that agent: the one of a world does not have its attributes
+        fcn = self.__fcn
+        first_agent = getattr(fcn, "__self__", None)  # None for a function that was set on the agent
+        if first_agent is not None and isinstance(self.agent, type(first_agent)):
+            fcn = fcn.__func__.__get__(self.agent)
+        ret = await fcn(**actual_args)
 
         # If action failed, be sure to reduce the step counter (only if it was actually incremented)
         if not ret:

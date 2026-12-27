@@ -142,3 +142,31 @@ def test_an_action_keeps_its_method_when_the_new_agent_overrides_it():
     world_agent.connected = True
     asyncio.run(hsm.act())
     assert hsm.get_state_name() == "connected"
+
+
+def test_an_action_of_a_custom_agent_keeps_its_attributes_in_a_world():
+    """Joining a world replaces a custom agent with one of the world, which does not have the attributes it added."""
+    class _CustomAgent(_Agent):
+        def __init__(self):
+            super().__init__()
+            self.contacts = ["a peer"]
+
+        async def connect(self) -> bool:
+            return len(self.contacts) > 0
+
+    hsm = _machine(_CustomAgent())
+    hsm.set_actionable(_Agent())
+    asyncio.run(hsm.act())
+    assert hsm.get_state_name() == "connected"
+
+
+def test_an_action_can_be_a_function_set_on_the_agent():
+    """Such a function is not bound to an agent and runs as it is."""
+    async def _connect() -> bool:
+        return True
+
+    agent = _Agent()
+    agent.connect = _connect
+    hsm = _machine(agent)
+    asyncio.run(hsm.act())
+    assert hsm.get_state_name() == "connected"
