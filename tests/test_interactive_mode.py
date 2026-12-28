@@ -1,5 +1,6 @@
 """The interactive mode over a stand-in for the node: /join and /leave, and what happens when a link starts, ends or never
 comes."""
+import queue
 import types
 import asyncio
 import pytest
@@ -32,8 +33,8 @@ class _Node:
         self.joining_world_info = {}
         self.calls, self.relations, self.in_world, self.refuses = [], {}, False, False
         behav = types.SimpleNamespace(update_wildcard=lambda key, value, apply: self.calls.append(("partner", value)))
-        self.agent = types.SimpleNamespace(all_agents={}, world_profile=None, in_world=lambda: self.in_world,
-                                           behav_lone_wolf=behav)
+        self.agent = types.SimpleNamespace(all_agents={}, public_agents={}, world_profile=None,
+                                           in_world=lambda: self.in_world, behav_lone_wolf=behav)
         self.conn = types.SimpleNamespace(
             get_world_node_peer_id=lambda: None,
             relation_of=lambda peer_id: self.relations.get(peer_id, PeerRelation.NONE))
@@ -119,7 +120,43 @@ def test_join_a_name_with_its_owner(mode):
 
 def test_join_somebody_who_is_off(mode, screen):
     _type(mode, "/join Luigi")
-    assert mode.node.calls == [] and "No node called 'Luigi' is online" in screen[-1]
+    assert mode.node.calls == [] and "No visible node called 'Luigi' is online" in screen[-1]
+
+
+@pytest.mark.parametrize("name", ["/join carla/Shy", "/join shy"])
+def test_join_a_hidden_node_that_called_while_talking_with_another(mode, name):
+    mode.called_by("p")
+    _connect(mode, "p")
+    mode.node.agent.public_agents = {"p": _Profile("anna", "mario"), "q": _Profile("carla", "Shy")}
+    mode.called_by("q")
+    _type(mode, name)
+    assert mode.node.calls[1:] == [("leave", "p")] and mode.peer_id == "q" and not mode.is_world
+    _connect(mode, "q", "carla", "Shy")
+    assert mode.connected and mode.node.calls[-1] == ("partner", "q")
+
+
+@pytest.mark.parametrize("typed, sent", [("/leav", False), ("/", False), ("/help me", False), ("/send", False),
+                                         ("/usr/bin is a folder", True), ("/shrug I do not know", True)])
+def test_a_mistyped_command_is_not_a_message(mode, screen, monkeypatch, typed, sent):
+    mode.called_by("p")
+    _connect(mode, "p")
+    messages = []
+    monkeypatch.setattr(mode, "_to_stdin", lambda **what: messages.append(what["text"]))
+    _type(mode, typed)
+    assert messages == ([typed] if sent else [])
+    assert ("Not a valid command" in screen[-1]) is not sent
+
+
+@pytest.mark.parametrize("typed", ["/exit", "/EXIT ", "exit()", "quit()"])
+def test_the_keyboard_is_not_read_again_after_the_exit(mode, monkeypatch, typed):
+    lines = [typed]
+    monkeypatch.setattr("prompt_toolkit.prompt", lambda _: lines.pop(0))  # A second prompt has nothing to give
+    monkeypatch.setattr(interactive.sys, "gettrace", lambda: None)
+    for name in ("DEBUGPY_RUNNING", "PYCHARM_HOSTED"):
+        monkeypatch.delenv(name, raising=False)
+    mode._typed = queue.Queue()
+    mode._read_keyboard(None)
+    assert mode._typed.get_nowait()[0] == typed and lines == []
 
 
 def test_join_leaves_the_current_one_and_stops_the_rejoin(mode):

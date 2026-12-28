@@ -13,6 +13,7 @@
                  Main Developers:    Stefano Melacci (Project Leader), Christian Di Maio, Tommaso Guidi
 """
 import os
+import re
 import cv2
 import sys
 import math
@@ -34,6 +35,9 @@ from unaiverse.streams.dataprops import DataProps, FileContainer
 # Seconds without any relation with the peer before saying that the link ended: a World join moves from the public
 # Session to the World one, and an attempt to join again starts a moment after the link ends
 _ENDED_AFTER = 1.0
+
+# What the person types to stop the node
+_EXIT = ("/exit", "exit()", "quit()")
 
 
 class InteractiveMode:
@@ -198,7 +202,7 @@ class InteractiveMode:
         agent = self.node.agent
         command, _, argument = msg.partition(" ")
         command, argument = command.lower(), argument.strip()
-        if msg.lower() in ("exit()", "quit()", "/exit"):
+        if msg.lower() in _EXIT:
             await self._exit()
             return True
         if msg.lower() == "/help":
@@ -221,6 +225,10 @@ class InteractiveMode:
             # A file from disk: an image goes as image data, anything else as FILE data (streamed from disk to a peer
             # that takes file messages)
             self._send_file(argument.strip("\"'"))
+        elif any(command == c.split()[0] for c in self.COMMANDS) or re.fullmatch(r"/\w*", msg):
+
+            # A command with something missing or too much, or a mistyped one: not a message for the peer
+            log.user(f"*** Not a valid command: '{msg}'. Type /help for the list ***")
         else:
 
             # The default stdin is where the human process picks up data, no matter what is the actual stdin from the
@@ -272,6 +280,17 @@ class InteractiveMode:
         if target.isdigit() and 1 <= int(target) <= len(self.listed):
             found = self.listed[int(target) - 1]
         else:
+
+            # Who called while the person was with somebody else is already connected, and the search does not show it
+            # when it is hidden
+            waiting = [peer_id for peer_id, profile in self.node.agent.public_agents.items()
+                       if peer_id != self.peer_id
+                       and f"/{build_unaid(profile)}".lower().endswith(f"/{target}".lower())]
+            if len(waiting) == 1:
+                if self.peer_id is not None:
+                    await self._leave()
+                self.peer_id = waiting[0]
+                return
             owner, _, name = target.rpartition("/")
             nodes = await self.search(name, owner) if name else []
             if nodes is None:
@@ -279,7 +298,7 @@ class InteractiveMode:
             nodes = [n for n in nodes if n["node_name"].lower() == name.lower()]
             if len(nodes) != 1:
                 log.user(f"*** More than one node is called '{target}', /join the number of one of them ***"
-                         if nodes else f"*** No node called '{target}' is online ***")
+                         if nodes else f"*** No visible node called '{target}' is online ***")
                 self.show(nodes)
                 return
             found = nodes[0]
@@ -384,7 +403,9 @@ class InteractiveMode:
                     prev_msg = msg
                 if len(msg) > 0:
                     self._typed.put((msg, self._take_picture()))
-                if msg.strip() in ("exit()", "quit()"):
+
+                # A prompt opened now would die with the process, and leave the terminal without echo
+                if msg.strip().lower() in _EXIT:
                     break
 
     def _open_camera(self) -> None:
