@@ -580,6 +580,12 @@ func CreateNode(
 	if err != nil {
 		return C.CString(jsonErrorResponse(fmt.Sprintf("Instance %d: Failed to create address cache subscription", instanceIndex), err))
 	}
+
+	// Fill the cache here and not in the listener: the end of this function reads it, and without probe
+	// peers nothing below waits long enough for the goroutine to have run
+	ni.addrMutex.Lock()
+	ni.localAddrs = ni.host.Addrs()
+	ni.addrMutex.Unlock()
 	go handleAddressUpdateEvents(ni, cacheSub)
 	logger.Debugf("[GO] 🧠 Instance %d: Address cache background listener started.", instanceIndex)
 
