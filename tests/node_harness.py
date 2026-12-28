@@ -22,6 +22,7 @@ and the profile summaries behave as in production.
 
 import json
 import time
+import contextlib
 from collections import deque
 
 import jwt
@@ -65,13 +66,7 @@ def full_profile_dict(node_id: str, **dynamic_overrides) -> dict:
 
 
 class _FakeBehav:
-    """The HSM slice leave_world()'s agent-restore path touches."""
-
-    def __init__(self):
-        self.actionable = None
-
-    def set_actionable(self, agent):
-        self.actionable = agent
+    """Stands in for the state machines."""
 
 
 class _FakeRef:
@@ -103,6 +98,7 @@ class FakeHosted:
         self.is_world = False
         self.accepted_roles = []
         self.world_data_clears = 0
+        self.world_class_drops = 0
         # in_world() reads the role bit (bit0) on the real agent; mirror it here so the
         # leave_world / _maybe_leave_world_on_session_end gate is exercisable.
         self._in_world = False
@@ -117,6 +113,16 @@ class FakeHosted:
         self.removed.append(peer_id)
         self.all_agents.pop(peer_id, None)
         return True
+
+    def side(self, public):
+        return contextlib.nullcontext()
+
+    def side_of(self, peer_id):
+        return contextlib.nullcontext()
+
+    def drop_world_class(self):
+        self.world_class_drops += 1
+        self.world_profile = None
 
     async def clear_world_related_data(self, world_peer_id=None):
         self.world_data_clears += 1

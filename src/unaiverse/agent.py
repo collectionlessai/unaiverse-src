@@ -151,29 +151,12 @@ class Agent(AgentBasics):
             *args: Positional arguments forwarded to AgentBasics.
             **kwargs: Keyword arguments forwarded to AgentBasics.
         """
+
+        # Called by the constructor of a role, on an agent that joins a world (see take_world_class): nothing to create
+        if "im" in vars(self):
+            return
         super().__init__(*args, **kwargs)
-
-        # Status variables (assumed to start with "_"): Agent exchanges
-        self._available = True  # It will be automatically set/changed during the agent's life
-        self._found_agents = set()  # Peer IDs discovered
-        self._valid_cmp_agents = set()  # Agents for which the last evaluation was positive
-        self._engaged_agents = set()
-        self._eval_results = {}
-
-        # The agents that disconnected() follows when called with no argument, removed since:
-        # the removal empties the sets above, and these are what is left to check. Its name
-        # keeps it out of the generic clean-up of the status attributes.
-        self.__removed_followed_agents = set()
-
-        # Status variables (assumed to start with "_"): Recordings
-        self._last_recorded_stream_num = 1
-        self._last_recorded_stream_dict = None
-        self._last_recorded_count = 0
-
-        # Status variables (assumed to start with "_"): Playlist
-        self._preferred_streams = []  # List of preferred streams
-        self._cur_preferred_stream = 0  # ID of the current preferred stream from the list
-        self._repeat = 1  # Number of repetitions of the playlist
+        self.reset_agent_status_attrs()
 
         # Stats
         self.stats = Stats(is_world=False)
@@ -357,13 +340,29 @@ class Agent(AgentBasics):
         self._available = len(self._engaged_agents) == 0
 
     def reset_agent_status_attrs(self) -> None:
-        """Resets all agent-level status attributes to their initial values (overrides parent)."""
-        super().reset_agent_status_attrs()  # this sets status vars to [], {}, 0, 0., False, in function of their type
+        """Sets the status attributes of the basic actions to their initial values."""
+
+        # Status variables (assumed to start with "_"): Agent exchanges
+        self._available = True  # It will be automatically set/changed during the agent's life
+        self._found_agents = set()  # Peer IDs discovered
+        self._valid_cmp_agents = set()  # Agents for which the last evaluation was positive
+        self._engaged_agents = set()
+        self._eval_results = {}
+
+        # The agents that disconnected() follows when called with no argument, removed since:
+        # the removal empties the sets above, and these are what is left to check. Its name
+        # keeps it out of the generic clean-up of the status attributes.
         self.__removed_followed_agents = set()
-        self._available = True
-        self._repeat = 1
+
+        # Status variables (assumed to start with "_"): Recordings
         self._last_recorded_stream_num = 1
+        self._last_recorded_stream_dict = None
         self._last_recorded_count = 0
+
+        # Status variables (assumed to start with "_"): Playlist
+        self._preferred_streams = []  # List of preferred streams
+        self._cur_preferred_stream = 0  # ID of the current preferred stream from the list
+        self._repeat = 1  # Number of repetitions of the playlist
 
     @action
     async def send(self, action_name: str | None = None,

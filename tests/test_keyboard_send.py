@@ -2,6 +2,7 @@
 of the human processor (text, img, file, all), and /send sends an image as image data, anything else as FILE data."""
 import types
 import pytest
+import contextlib
 from PIL import Image
 from unaiverse.networking.node.node import Node
 from unaiverse.streams.dataprops import DataProps, FileContainer
@@ -26,6 +27,7 @@ def _node(input_types: list[str]) -> types.SimpleNamespace:
         stdin=_Stdin(),
         proc_inputs=[DataProps(data_type=t) for t in input_types],
         prepare_stdin_if_human=lambda public, peer_id=None: ("uuid", 0),
+        side=lambda public: contextlib.nullcontext(),
     )
     return types.SimpleNamespace(agent=agent)
 

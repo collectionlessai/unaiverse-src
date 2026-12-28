@@ -15,6 +15,7 @@ whole node lifetime: ``Node.run()`` and the synchronizer at the end of its loop.
 
 import time
 import asyncio
+import contextlib
 
 import pytest
 
@@ -62,6 +63,10 @@ class _Hosted:
 
     async def remove_agent(self, peer_id):
         self.all_agents.pop(peer_id, None)
+
+    @staticmethod
+    def side_of(peer_id):
+        return contextlib.nullcontext()
 
     @staticmethod
     def save():

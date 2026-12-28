@@ -41,7 +41,7 @@ def _join_ready_node():
     async def _add_streams(*a, **k):
         return True
     node.agent.add_compatible_streams = _add_streams
-    node._Node__replace_agent_instance_by_role = lambda *a, **k: None
+    node._Node__set_agent_role = lambda *a, **k: None
     return node, conn
 
 

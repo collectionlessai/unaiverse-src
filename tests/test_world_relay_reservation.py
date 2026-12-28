@@ -92,7 +92,7 @@ def _join_body(node, conn, world_is_relay: bool, subscribes: bool = True):
     async def _add_streams(*a, **k):
         return True
     node.agent.add_compatible_streams = _add_streams
-    node._Node__replace_agent_instance_by_role = lambda *a, **k: None
+    node._Node__set_agent_role = lambda *a, **k: None
 
     return node._Node__join_world(
         profile=NodeProfile.from_dict(full_profile_dict("world-node-id", is_relay=world_is_relay)), role=1,

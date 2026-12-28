@@ -52,7 +52,7 @@ from unaiverse.networking.session.sess_msg import (WORLD_DISENGAGEMENT,
                                                    reason_name)
 from unaiverse.utils.logger import log, ALWAYS_ON_CHANNELS, ALL_CHANNELS
 from unaiverse.utils.misc import (get_key_considering_multiple_sources, save_node_addresses_to_file,
-                                  prepare_app_dir, load_agent_in_memory, unpack_py_files, analyze_code,
+                                  prepare_app_dir, load_agent_class_in_memory, unpack_py_files, analyze_code,
                                   world_definition_members, canonical_world_hash, owner_handle, build_unaid)
 from unaiverse.networking.session import (ProfileDecisionResult, WorldGrantSpec, VerifiedTokenClaims,
                                           SessionEvent, SessionEventType, SessionRole)
@@ -2135,7 +2135,11 @@ class Node:
         self.inspector_session_peers.discard(peer_id)
 
         # The hosted side at the tick boundary when a tick is running (inline from inside an action, see _agent_op)
-        await self._agent_op(lambda: self.hosted.remove_agent(peer_id))
+        async def _remove() -> None:
+            """Removes the peer from the hosted entity (async)."""
+            with self.hosted.side_of(peer_id):
+                await self.hosted.remove_agent(peer_id)
+        await self._agent_op(_remove)
 
     @staticmethod
     def _outstanding_legal_documents(data: Any) -> str:
@@ -2287,7 +2291,8 @@ class Node:
             file: The file sent with /send, if any.
             whatever: What goes in an input of any other type.
         """
-        uuid, tag = self.agent.prepare_stdin_if_human(public, peer_id=peer_id)
+        with self.agent.side(public):
+            uuid, tag = self.agent.prepare_stdin_if_human(public, peer_id=peer_id)
         if len(self.agent.stdin) == 0:
             log.error("Empty stdin!")
             return
@@ -2629,11 +2634,16 @@ class Node:
             msg: The received message.
             fn: The operation, as for _agent_op.
         """
+        async def fn_on_its_side() -> None:
+            """Applies the operation with the methods of the agent for the network of the sender (async)."""
+            with self.hosted.side_of(msg.sender):
+                await fn()
+
         current = asyncio.current_task()
         waits = (self._tick_task is not None and current is not self._agent_lock_owner and
                  self._agent_lock.locked())
         if not waits:
-            await self._agent_op(fn)
+            await self._agent_op(fn_on_its_side)
             return
         size = getattr(msg, "wire_size", 0)
         if (self._deferred_msgs_by_peer.get(msg.sender, 0) >= Custom.DEFERRED_MSGS_MAX_PER_PEER or
@@ -2641,6 +2651,7 @@ class Node:
             if msg.content_type == Msg.INTERACTION and self.agent is not None:
                 log.error(f"Too many messages from {msg.sender} waiting for the end of the action: interaction "
                           f"rejected")
+
                 await self.agent.reject_received_interaction(msg.sender, msg.content)
             else:
                 log.error(f"Too many messages from {msg.sender} waiting for the end of the action: "
@@ -2652,7 +2663,7 @@ class Node:
         async def _counted() -> None:
             """Applies the operation, giving its room back (async)."""
             try:
-                await fn()
+                await fn_on_its_side()
             finally:
                 left = self._deferred_msgs_by_peer.get(msg.sender, 1) - 1
                 if left > 0:
@@ -2682,8 +2693,9 @@ class Node:
             msg: The STREAM_SAMPLE message.
             interact_mode: True in interactive mode (text is printed, images are saved).
         """
-        added_data = self.agent.get_stream_sample(net_hash=msg.channel, sample_dict=msg.content)
-        await self.agent.send_sample_receipt(msg.sender, msg.content, added_data)
+        with self.agent.side_of(msg.sender):
+            added_data = self.agent.get_stream_sample(net_hash=msg.channel, sample_dict=msg.content)
+            await self.agent.send_sample_receipt(msg.sender, msg.content, added_data)
 
         # Printing messages to screen, if needed (useful when chatting with lone wolves)
         if interact_mode:
@@ -2756,10 +2768,11 @@ class Node:
         async def _hosted_part() -> None:
             """Updates send_status (or transfers) and runs the hook of the hosted entity (async)."""
             try:
-                if transfer:
-                    await self.hosted._handle_transfer_event(ev)
-                else:
-                    await self.hosted._handle_send_event(ev)
+                with self.hosted.side_of(peer_id):
+                    if transfer:
+                        await self.hosted._handle_transfer_event(ev)
+                    else:
+                        await self.hosted._handle_send_event(ev)
             except Exception as e:
                 log.error(f"Handling of the send event {ev} failed: {e}")
         await self._agent_op(_hosted_part)
@@ -2945,11 +2958,10 @@ class Node:
                         new_role_indication = msg.content
                         if new_role_indication['peer_id'] == self.get_world_peer_id():
 
-                            # A new agent instance for the new role: at the tick boundary
+                            # The class of the new role: at the tick boundary
                             async def _new_role(_role: int = new_role_indication['role']) -> None:
-                                """Replaces the hosted agent with the one of the new role (async)."""
-                                self.__replace_agent_instance_by_role(role=_role,
-                                                                      changing_an_existing_role_in_world=True)
+                                """Gives to the hosted agent the class of the new role (async)."""
+                                self.__set_agent_role(_role)
                             await self._agent_op_for_message(msg, lambda: self._agent_op(_new_role, swap=True))
 
                 elif self.node_type is Node.WORLD:
@@ -3280,8 +3292,8 @@ class Node:
         self.world_agent_files = agent_files
         self.world_role_fsms = roles_fsm
 
-        # Replacing agent instance with a new one, accordingly to the role
-        self.__replace_agent_instance_by_role(role, peer_id, profile, stats_class, initial_stats)
+        # Giving to the agent the class and the behavior of the role
+        self.__set_agent_role(role, peer_id, profile, stats_class, initial_stats)
 
         # Telling the connection manager the info needed to discriminate peers (getting them from the world profile)
         # notice that the world node private ID was already told to the connection manager (see a few lines above)
@@ -3341,7 +3353,9 @@ class Node:
         """
         log.misc("Adding a new known agent " + peer_id)
         assert self.agent is not None
-        if not (await self.agent.add_agent(peer_id=peer_id, profile=profile)):
+        with self.agent.side_of(peer_id):
+            added = await self.agent.add_agent(peer_id=peer_id, profile=profile)
+        if not added:
             await self.purge(peer_id, reason=LOCAL_ERROR)
             return False
 
@@ -3913,7 +3927,9 @@ class Node:
             if ev.peer_id in self.hosted.all_agents:
                 return
             try:
-                if not (await self.hosted.add_agent(peer_id=ev.peer_id, profile=profile)):
+                with self.hosted.side_of(ev.peer_id):
+                    added = await self.hosted.add_agent(peer_id=ev.peer_id, profile=profile)
+                if not added:
                     await self.purge(ev.peer_id, reason=LOCAL_ERROR)
             except Exception as e:
                 log.error(f"[session] resumed: re-enrol failed for ...{ev.peer_id[-5:]}: {e}")
@@ -4043,10 +4059,10 @@ class Node:
                     """Adds the peer to the hosted entity (purged if refused), then arms interactive mode (async)."""
                     added = False
                     try:
-                        if await self.hosted.add_agent(peer_id=ev.peer_id,
-                                                       profile=NodeProfile.from_dict(profile_b)):
-                            added = True
-                        else:
+                        with self.hosted.side_of(ev.peer_id):
+                            added = await self.hosted.add_agent(peer_id=ev.peer_id,
+                                                                profile=NodeProfile.from_dict(profile_b))
+                        if not added:
                             await self.purge(ev.peer_id, reason=LOCAL_ERROR)
                     except Exception as e:
                         log.error(f"[session] add_agent failed for ...{ev.peer_id[-5:]}: {e}")
@@ -4335,7 +4351,7 @@ class Node:
         self._maybe_rearm_rejoin_on_failed_join(ev)
 
     async def __leave_world_agent_part(self, host: str) -> None:
-        """The agent part of leave_world: the cached world data go, and a WAgent is replaced by a plain Agent (async).
+        """The agent part of leave_world: the cached world data go, and the agent takes back its own class (async).
 
         Args:
             host: The peer-id of the world host that was left.
@@ -4343,55 +4359,14 @@ class Node:
         assert self.agent is not None
         await self.agent.clear_world_related_data(host)
 
-        if self.agent.__class__.__name__ == "WAgent":
-            new_agent = Agent(proc=None)
-
-            # Clearing memory
-            if self.memory_finder is not None:
-                self.memory_finder.cleanup()
-            self.memory_finder = None
-        else:
-            new_agent = self.agent
-
-        # Cloning attributes of the existing agent
-        skip = {'stats', 'world_profile', 'world_role_fsms', 'behav'}
-        for key, value in self.agent.__dict__.items():
-            if hasattr(new_agent, key):  # This will skip ROLE_BITS_TO_STR, CUSTOM_ROLES, etc...
-                if key in skip:
-                    continue
-                else:
-                    setattr(new_agent, key, value)
-
-        # Fixing internal references to agent (im/proc were cloned from the
-        # in-world instance and still point at it)
-        new_agent.im.agent = new_agent
-        new_agent.proc.agent = new_agent
-
-        # Telling the FSM that actions are related to this new agent
-        new_agent.behav.set_actionable(new_agent)
-        new_agent.behav_lone_wolf.set_actionable(new_agent)
-
-        # Inheriting the pre-defined policy filter (if any)
-        new_agent.set_policy_filter(self.agent.policy_filter, public=False)
-        new_agent.set_policy_filter(self.agent.policy_filter_lone_wolf, public=True)
-
-        # Interaction Manager and processor
-        new_agent.im.agent = new_agent
-        if new_agent.proc is not None and hasattr(new_agent.proc, 'set_agent'):
-            new_agent.proc.set_agent(new_agent)
-
-        # Fixing role in the agent profile. Both world fields must be cleared HERE:
-        # on the non-WAgent branch new_agent IS self.agent, so the skip-set above
-        # cleans nothing, and accept_new_role reads world_role_fsms first — a stale
-        # dict would survive the leave (and get pickled into the saved state).
-        new_agent.world_profile = None
-        new_agent.world_role_fsms = None
+        self.agent.drop_world_class()
         self.world_role_fsms = None
-        new_agent.accept_new_role(Agent.ROLE_PUBLIC)
+        self.agent.accept_new_role(Agent.ROLE_PUBLIC)
 
-        # Updating node-level references
-        self.agent = new_agent
-        self.hosted = new_agent
+        # Clearing memory
+        if self.memory_finder is not None:
+            self.memory_finder.cleanup()
+        self.memory_finder = None
 
     @staticmethod
     def __sort_messages_by_priority(messages: list) -> list:
@@ -4679,13 +4654,12 @@ class Node:
                                   status=response.status_code)
         return ret['data']
 
-    def __replace_agent_instance_by_role(self, role: int,
-                                         world_peer_id: str | None = None,
-                                         world_profile: NodeProfile | None = None,
-                                         stats_class: type | None = None,
-                                         initial_stats: dict | None = None,
-                                         changing_an_existing_role_in_world: bool = False) -> None:
-        """Generating a new instance of the Agent class accordingly to the given role (when in-world only)."""
+    def __set_agent_role(self, role: int,
+                         world_peer_id: str | None = None,
+                         world_profile: NodeProfile | None = None,
+                         stats_class: type | None = None,
+                         initial_stats: dict | None = None) -> None:
+        """Gives to the hosted agent the class and the behavior of the given role (when in-world only)."""
         assert self.agent is not None
 
         if world_profile is None:
@@ -4700,57 +4674,29 @@ class Node:
             world_roles = (self.world_role_fsms or {}).keys()
             role_bits_to_str, role_str_to_bits = Agent.build_augmented_roles_dictionaries(world_roles)
 
-            # Creating a new agent with the received actions
-            if not self.agent.__class__.__name__ == "WAgent" or changing_an_existing_role_in_world:
-                base_role_str = role_bits_to_str[(role >> 2) << 2]
-                new_agent, new_agent_memory_finder = load_agent_in_memory(self.world_agent_files,
-                                                                          base_role_str,
-                                                                          proc=None)
-            else:
-                new_agent = self.agent
-                new_agent_memory_finder = None
+            # Giving to the agent the class of the role, with the received actions
+            role_class, new_memory_finder = load_agent_class_in_memory(self.world_agent_files,
+                                                                       role_bits_to_str[(role >> 2) << 2])
+            try:
+                self.agent.take_world_class(role_class)
+            except Exception:
+                new_memory_finder.cleanup()
+                raise
+
+            # Clearing memory
+            if self.memory_finder is not None:
+                self.memory_finder.cleanup()
+            self.memory_finder = new_memory_finder
 
             # Saving new roles from the world ("custom roles") and building the augmented sets
-            new_agent.CUSTOM_ROLES.clear()
+            self.agent.CUSTOM_ROLES.clear()
             for r in world_roles:
-                new_agent.CUSTOM_ROLES.append(r)
-            new_agent.augment_roles(role_bits_to_str, role_str_to_bits)
+                self.agent.CUSTOM_ROLES.append(r)
+            self.agent.augment_roles(role_bits_to_str, role_str_to_bits)
 
-            # Cloning attributes of the existing agent
-            for key, value in self.agent.__dict__.items():
-                if hasattr(new_agent, key):  # This will skip ROLE_BITS_TO_STR, CUSTOM_ROLES, etc...
-                    if key == 'stats' and stats_class is not None:
-                        new_agent.stats = stats_class(is_world=False)
-                    else:
-                        setattr(new_agent, key, value)
-
-            # Fixing internal references to agent
-            new_agent.im.agent = new_agent
-            new_agent.proc.agent = new_agent
-
-            # Telling the FSM that actions are related to this new agent
-            # (the world FSM here is an empty FSM, keep it here to ensure its link with the new agent, in case of
-            # a no-role world)
-            new_agent.behav.set_actionable(new_agent)
-            new_agent.behav_lone_wolf.set_actionable(new_agent)
-
-            # Inheriting the pre-defined policy filter (if any)
-            new_agent.set_policy_filter(self.agent.policy_filter, public=False)
-            new_agent.set_policy_filter(self.agent.policy_filter_lone_wolf, public=True)
-
-            # Updating node-level references
-            old_agent = self.agent
-            old_memory_finder = self.memory_finder
-            self.agent = new_agent
-            self.hosted = new_agent
-            self.memory_finder = new_agent_memory_finder
-
-        else:
-            old_agent = self.agent
-            old_memory_finder = None
-            if stats_class is not None:
-                log.misc("Replacing default stats with custom WStats from world.")
-                old_agent.stats = stats_class(is_world=False)
+        if stats_class is not None:
+            log.misc("Replacing default stats with custom WStats from world.")
+            self.agent.stats = stats_class(is_world=False)
 
         # Inject the stats history
         # If initial_stats is a string of an already generated HTML file, for example, we have to skip this part,
@@ -4764,18 +4710,14 @@ class Node:
         self.agent.world_profile = world_profile
         self.agent.world_role_fsms = self.world_role_fsms
 
-        # Setting the assigned role and default behavior (do it after having recreated the new agent object)
+        # Setting the assigned role and default behavior
         self.agent.accept_new_role(role)  # Do this after having set world_profile/world_role_fsms
 
         # Updating wildcards
         self.agent.behav.update_wildcard(Custom.AGENT_WILDCARD, f"{self.get_world_peer_id()}")
         self.agent.behav.update_wildcard(Custom.WORLD_WILDCARD, f"{world_peer_id}")
-        self.agent.behav.add_wildcards(old_agent.behav_wildcards)
+        self.agent.behav.add_wildcards(self.agent.behav_wildcards)
         self.agent.behav.apply_wildcards()
-
-        # Clearing memory
-        if old_memory_finder is not None:
-            old_memory_finder.cleanup()
 
     async def _hold_ticks_while_paused_by_inspector(self) -> None:
         """Holds the tick task while the inspector keeps the node paused (async).
