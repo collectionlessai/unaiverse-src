@@ -28,7 +28,7 @@ from unaiverse.networking.session import (
 from unaiverse.networking.session import session as session_mod
 from unaiverse.networking.session.sess_msg import (
     OK, VERSION_UNSUPPORTED, NOT_AUTHORIZED, GRACEFUL_SHUTDOWN, WORLD_DISENGAGEMENT,
-    SESSION_UNKNOWN, TOKEN_EXPIRED,
+    SESSION_UNKNOWN, TOKEN_EXPIRED, LOCAL_ERROR,
 )
 from unaiverse.networking.node.connpool import NodeConn
 
@@ -424,9 +424,11 @@ def test_responder_accepts_valid_token(bob_conn, bob_p2p, bob_peer_id, alice_pee
     assert len(events) == 1 and events[0].type == SessionEventType.ESTABLISHED
 
 
-@pytest.mark.parametrize("profile", [{"static": {"node_id": "another-node"}}, {"node_id": "attested-node"}, []])
-def test_responder_rejects_profile_without_the_attested_node_id(bob_conn, bob_peer_id, alice_peer_id, profile):
-    """The static profile must show the node-id of the token, and a wrong or malformed one never reaches the
+@pytest.mark.parametrize("profile, reason", [
+    ({"static": {"node_id": "another-node"}}, NOT_AUTHORIZED), ({"node_id": "attested-node"}, NOT_AUTHORIZED),
+    ({"static": {}}, NOT_AUTHORIZED), ([], LOCAL_ERROR)])
+def test_responder_rejects_profile_without_the_attested_node_id(bob_conn, bob_peer_id, alice_peer_id, profile, reason):
+    """The static profile must show the node-id of the token, and a wrong, missing or malformed one never reaches the
     application decision."""
     async def _verifier(token, peer_id):
         return ("attested-node", "cv-hash", (peer_id,), 9999999999, None)
@@ -443,7 +445,8 @@ def test_responder_rejects_profile_without_the_attested_node_id(bob_conn, bob_pe
         "session_id": sess.session_id, "token": "good-tok",
     })))
     assert len(events) == 1 and events[0].type == SessionEventType.FAILED
-    assert _last_sent(bob_conn, SESSION_PROFILE_PROTOCOL)[2].fields["accepted"] is False
+    decision = _last_sent(bob_conn, SESSION_PROFILE_PROTOCOL)[2].fields
+    assert decision["accepted"] is False and decision["reason_code"] == reason
     assert not asked
 
 
@@ -2304,10 +2307,14 @@ def test_world_grant_arriving_before_decision_is_buffered(alice_conn, alice_peer
     assert established and established[0].data.get("world_grant") is not None
 
 
-def test_world_grant_event_carries_verified_code_hash_claim(alice_conn, alice_peer_id, bob_peer_id):
+@pytest.mark.parametrize("world_profile, error", [
+    (b'{"static": {"node_id": "world-node"}}', None), (b'{"static": {"node_id": "another-node"}}', "node_id_mismatch"),
+    (b"{}", "node_id_mismatch"), (b"", "bad_profile")])
+def test_world_grant_is_checked_against_the_token(alice_conn, alice_peer_id, bob_peer_id, world_profile, error):
     """The world_grant event is annotated with the code hash from the VERIFIED
     token claims of the public Session (never from the grant message itself), so
-    the join body can check the received bundle against the root-attested hash."""
+    the join body can check the received bundle against the root-attested hash.
+    The profile inside the grant must show the node-id of the same token."""
     async def _verifier(token, peer_id):
         return ("world-node", "cv", (peer_id,), 9999999999, "aa" * 32)
     alice_conn.connect_returns = (bob_peer_id, False)
@@ -2330,10 +2337,13 @@ def test_world_grant_event_carries_verified_code_hash_claim(alice_conn, alice_pe
     grant = SessMsg(SessMsg.KIND_WORLD_GRANT, {
         "grant_id": b"\x05" * 32,
         "expiry_unix_ms": int(time.time() * 1000) + 30000,
-        "world_profile": b"{}",
+        "world_profile": world_profile,
         "role": 3, "code_bundle": b"", "initial_stats": b"", "rendezvous_tag": 0,
     })
     events = _run(sess.process_inbound(SESSION_WORLD_PROTOCOL, grant))
+    if error is not None:
+        assert [e.type for e in events] == [SessionEventType.FAILED] and error in events[0].data["reason"]
+        return
     established = [e for e in events if e.type == SessionEventType.ESTABLISHED]
     assert established
     assert established[0].data["world_grant"]["world_code_hash_claim"] == "aa" * 32
