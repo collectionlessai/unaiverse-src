@@ -28,7 +28,7 @@ from unaiverse.networking.session import (
 from unaiverse.networking.session import session as session_mod
 from unaiverse.networking.session.sess_msg import (
     OK, VERSION_UNSUPPORTED, NOT_AUTHORIZED, GRACEFUL_SHUTDOWN, WORLD_DISENGAGEMENT,
-    SESSION_UNKNOWN, TOKEN_EXPIRED,
+    SESSION_UNKNOWN, TOKEN_EXPIRED, LOCAL_ERROR,
 )
 from unaiverse.networking.node.connpool import NodeConn
 
@@ -400,10 +400,9 @@ def test_responder_rejects_invalid_token(bob_conn, bob_p2p, bob_peer_id, alice_p
     assert decision.fields["reason_code"] == NOT_AUTHORIZED
 
 
-def test_responder_valid_token_overrides_profile_node_id(bob_conn, bob_p2p, bob_peer_id, alice_peer_id):
-    """A valid token is verified against the transport peer-id, and the root-attested
-    node_id wins over the self-asserted profile node_id; the handshake then reaches
-    ESTABLISHED (agent host, no decision hook)."""
+def test_responder_accepts_valid_token(bob_conn, bob_p2p, bob_peer_id, alice_peer_id):
+    """A valid token is verified against the transport peer-id, and its node_id is the
+    one of the profile; the handshake then reaches ESTABLISHED (agent host, no decision hook)."""
     seen = {}
     async def _verifier(token, peer_id):
         seen["token"], seen["peer_id"] = token, peer_id
@@ -412,7 +411,7 @@ def test_responder_valid_token_overrides_profile_node_id(bob_conn, bob_p2p, bob_
                local_node_id="bob-node", token_verifier=_verifier)
     _drive_responder_to_offer_wait(sess)
     offer = SessMsg(SessMsg.KIND_PROFILE_OFFER, {
-        "profile": json.dumps({"node_id": "self-claimed"}).encode(), "sig_a": b"ok",
+        "profile": json.dumps({"static": {"node_id": "root-attested-node"}}).encode(), "sig_a": b"ok",
         "session_id": sess.session_id, "token": "good-tok",
     })
     events = _run(sess.process_inbound(SESSION_PROFILE_PROTOCOL, offer))
@@ -423,6 +422,32 @@ def test_responder_valid_token_overrides_profile_node_id(bob_conn, bob_p2p, bob_
     assert sess.remote_cv_hash == "cv-hash"
     assert sess.remote_p2p_peers == (alice_peer_id,)
     assert len(events) == 1 and events[0].type == SessionEventType.ESTABLISHED
+
+
+@pytest.mark.parametrize("profile, reason", [
+    ({"static": {"node_id": "another-node"}}, NOT_AUTHORIZED), ({"node_id": "attested-node"}, NOT_AUTHORIZED),
+    ({"static": {}}, NOT_AUTHORIZED), ([], LOCAL_ERROR)])
+def test_responder_rejects_profile_without_the_attested_node_id(bob_conn, bob_peer_id, alice_peer_id, profile, reason):
+    """The static profile must show the node-id of the token, and a wrong, missing or malformed one never reaches the
+    application decision."""
+    async def _verifier(token, peer_id):
+        return ("attested-node", "cv-hash", (peer_id,), 9999999999, None)
+    asked = []
+    async def _decision(*args):
+        asked.append(args)
+        return ProfileDecisionResult(accepted=True)
+    sess = _mk(alice_peer_id, SessionRole.RESPONDER, bob_conn, bob_peer_id,
+               local_node_id="bob-node", token_verifier=_verifier)
+    sess._decision_hook = _decision
+    _drive_responder_to_offer_wait(sess)
+    events = _run(sess.process_inbound(SESSION_PROFILE_PROTOCOL, SessMsg(SessMsg.KIND_PROFILE_OFFER, {
+        "profile": json.dumps(profile).encode(), "sig_a": b"ok",
+        "session_id": sess.session_id, "token": "good-tok",
+    })))
+    assert len(events) == 1 and events[0].type == SessionEventType.FAILED
+    decision = _last_sent(bob_conn, SESSION_PROFILE_PROTOCOL)[2].fields
+    assert decision["accepted"] is False and decision["reason_code"] == reason
+    assert not asked
 
 
 # Stage-2: RT mutual auth (responder token verified by the initiator)
@@ -463,7 +488,7 @@ def test_initiator_verifies_responder_token(alice_conn, alice_p2p, alice_peer_id
                addresses=["/ip4/127.0.0.1/tcp/0"], token_verifier=_verifier)
     _drive_initiator_to_decision(sess, alice_p2p)
     decision = SessMsg(SessMsg.KIND_PROFILE_DECISION, {
-        "accepted": True, "profile_b": json.dumps({"node_id": "bob"}).encode(),
+        "accepted": True, "profile_b": json.dumps({"static": {"node_id": "bob-attested"}}).encode(),
         "reason_code": OK, "session_id": sess.session_id, "token": "bob-tok",
     })
     events = _run(sess.process_inbound(SESSION_PROFILE_PROTOCOL, decision))
@@ -506,6 +531,22 @@ def test_initiator_rejects_responder_node_id_mismatch(alice_conn, alice_p2p, ali
     events = _run(sess.process_inbound(SESSION_PROFILE_PROTOCOL, decision))
     assert len(events) == 1 and events[0].type == SessionEventType.FAILED
     assert "token_node_id_mismatch" in events[0].data["reason"]
+
+
+def test_initiator_rejects_profile_of_another_node(alice_conn, alice_p2p, alice_peer_id, bob_peer_id):
+    """The profile of the responder must show the node-id of its token."""
+    async def _verifier(token, peer_id):
+        return ("bob-attested", "cv", (peer_id,), 9999999999, None)
+    alice_conn.connect_returns = (bob_peer_id, False)
+    sess = _mk(bob_peer_id, SessionRole.INITIATOR, alice_conn, alice_peer_id,
+               addresses=["/ip4/127.0.0.1/tcp/0"], token_verifier=_verifier)
+    _drive_initiator_to_decision(sess, alice_p2p)
+    events = _run(sess.process_inbound(SESSION_PROFILE_PROTOCOL, SessMsg(SessMsg.KIND_PROFILE_DECISION, {
+        "accepted": True, "profile_b": json.dumps({"static": {"node_id": "another-node"}}).encode(),
+        "reason_code": OK, "session_id": sess.session_id, "token": "bob-tok",
+    })))
+    assert len(events) == 1 and events[0].type == SessionEventType.FAILED
+    assert "node_id_mismatch" in events[0].data["reason"]
 
 
 # Timeouts
@@ -2266,10 +2307,14 @@ def test_world_grant_arriving_before_decision_is_buffered(alice_conn, alice_peer
     assert established and established[0].data.get("world_grant") is not None
 
 
-def test_world_grant_event_carries_verified_code_hash_claim(alice_conn, alice_peer_id, bob_peer_id):
+@pytest.mark.parametrize("world_profile, error", [
+    (b'{"static": {"node_id": "world-node"}}', None), (b'{"static": {"node_id": "another-node"}}', "node_id_mismatch"),
+    (b"{}", "node_id_mismatch"), (b"", "bad_profile")])
+def test_world_grant_is_checked_against_the_token(alice_conn, alice_peer_id, bob_peer_id, world_profile, error):
     """The world_grant event is annotated with the code hash from the VERIFIED
     token claims of the public Session (never from the grant message itself), so
-    the join body can check the received bundle against the root-attested hash."""
+    the join body can check the received bundle against the root-attested hash.
+    The profile inside the grant must show the node-id of the same token."""
     async def _verifier(token, peer_id):
         return ("world-node", "cv", (peer_id,), 9999999999, "aa" * 32)
     alice_conn.connect_returns = (bob_peer_id, False)
@@ -2285,17 +2330,20 @@ def test_world_grant_event_carries_verified_code_hash_claim(alice_conn, alice_pe
         "chosen_version": "1.0", "nonce_b": b"\xbb" * 32, "sig_b": b"sig", "reason_code": OK,
     })))
     _run(sess.process_inbound(SESSION_PROFILE_PROTOCOL, SessMsg(SessMsg.KIND_PROFILE_DECISION, {
-        "accepted": True, "profile_b": b"{}", "reason_code": OK, "session_id": sess.session_id,
-        "token": "world-tok",
+        "accepted": True, "profile_b": b'{"static": {"node_id": "world-node"}}',
+        "reason_code": OK, "session_id": sess.session_id, "token": "world-tok",
     })))
     assert sess.state == SessionState.AWAITING_WORLD_GRANT
     grant = SessMsg(SessMsg.KIND_WORLD_GRANT, {
         "grant_id": b"\x05" * 32,
         "expiry_unix_ms": int(time.time() * 1000) + 30000,
-        "world_profile": b"{}",
+        "world_profile": world_profile,
         "role": 3, "code_bundle": b"", "initial_stats": b"", "rendezvous_tag": 0,
     })
     events = _run(sess.process_inbound(SESSION_WORLD_PROTOCOL, grant))
+    if error is not None:
+        assert [e.type for e in events] == [SessionEventType.FAILED] and error in events[0].data["reason"]
+        return
     established = [e for e in events if e.type == SessionEventType.ESTABLISHED]
     assert established
     assert established[0].data["world_grant"]["world_code_hash_claim"] == "aa" * 32
