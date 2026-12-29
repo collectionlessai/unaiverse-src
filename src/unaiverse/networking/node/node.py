@@ -1473,38 +1473,14 @@ class Node:
                 keyboard_listener = threading.Thread(target=keyboard_listener, args=(keyboard_queue,), daemon=True)
 
             if clock.get_cycle() == -1:
-
-                def format_list(items: list[str], base_indent: int = 21):
-                    blocks = []
-                    circuit_blocks = []
-                    indent = " " * base_indent
-                    for s in items:
-                        if "127.0.0.1" in s:
-                            continue
-                        circuit = "/p2p-circuit" in s
-                        s = s[1:]
-                        s = s[s.find("/") + 1:]
-                        s = s[0:s.find("/p2p")]  # Also covers /p2p-circuit
-                        if "/certhash/" in s:
-                            s = s[0:s.find("/certhash/"):]
-                        if circuit:
-                            circuit_blocks.append(indent + "@" + s)
-                        else:
-                            blocks.append(indent + s)
-                    blocks.sort()
-                    circuit_blocks.sort()
-                    blocks += circuit_blocks
-                    blocks[0] = blocks[0][base_indent:]
-                    return ",\n".join(blocks)
-
                 log.user("\nRunning " + ("agent" if self.agent else "world") + " '" +
                          self.hosted.get_name() + "' ..."
                          + f"\n- Owner:             {owner_handle(self.profile.get_static_profile())}"
                          + f"\n- Node ID:           {self.node_id}"
                          + f"\n- Public peer ID:    {self.get_public_peer_id()}"
                          + f"\n- Private peer ID:   {self.get_world_peer_id()}")
-                log.user("- Public addresses:  " + format_list(self.get_public_addresses()))
-                log.user("- Private addresses: " + format_list(self.get_world_addresses()))
+                log.user("- Public addresses:  " + self._format_addresses(self.get_public_addresses()))
+                log.user("- Private addresses: " + self._format_addresses(self.get_world_addresses()))
 
             # Main loop
             must_quit = False
@@ -2141,6 +2117,28 @@ class Node:
 
         # The hosted side at the tick boundary when a tick is running (inline from inside an action, see _agent_op)
         await self._agent_op(lambda: self.hosted.remove_agent(peer_id))
+
+    @staticmethod
+    def _format_addresses(addresses: list[str], base_indent: int = 21) -> str:
+        """Text of the addresses printed when the node starts, one per line: first the direct ones, then the
+        circuits, marked with "@". Addresses that would print the same line are printed once, so the /webrtc
+        form of a circuit is left out."""
+        direct = set()
+        circuits = set()
+        for s in addresses:
+            if "127.0.0.1" in s:
+                continue
+            circuit = "/p2p-circuit" in s
+            s = s[1:]
+            s = s[s.find("/") + 1:]
+            s = s[0:s.find("/p2p")]  # Also covers /p2p-circuit
+            if "/certhash/" in s:
+                s = s[0:s.find("/certhash/"):]
+            if circuit:
+                circuits.add("@" + s)
+            else:
+                direct.add(s)
+        return (",\n" + " " * base_indent).join(sorted(direct) + sorted(circuits))
 
     @staticmethod
     def _outstanding_legal_documents(data: Any) -> str:
