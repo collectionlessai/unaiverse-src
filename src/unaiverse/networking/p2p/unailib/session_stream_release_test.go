@@ -77,17 +77,21 @@ func TestSessionFrameStreamsAreReleased(t *testing.T) {
 			sender.host.Peerstore().AddAddrs(receiver.host.ID(), receiver.host.Addrs(), peerstore.PermanentAddrTTL)
 			receiver.host.Peerstore().AddAddrs(sender.host.ID(), sender.host.Addrs(), peerstore.PermanentAddrTTL)
 
-			const frames = 200
-			for i := 0; i < frames; i++ {
+			// In groups, because the frames can leave faster than their streams close, and go-libp2p refuses a stream
+			// beyond its limit per protocol and peer (at least 64 inbound and 128 outbound, more with more RAM).
+			const frames, group = 200, 50
+			for i := 1; i <= frames; i++ {
 				if err := sendSessionFrame(sender, receiver.host.ID(), SessionControlProtocol,
 					[]byte(fmt.Sprintf("frame %d", i))); err != nil {
 					t.Fatalf("frame %d not sent: %v", i, err)
 				}
-			}
-			sIn, sOut, rIn, rOut := waitForStreams(t, sender, receiver, 0, 5*time.Second)
-			if sIn+sOut+rIn+rOut != 0 {
-				t.Fatalf("after %d frames the streams are still counted: sender in=%d out=%d, receiver in=%d out=%d",
-					frames, sIn, sOut, rIn, rOut)
+				if i%group == 0 {
+					sIn, sOut, rIn, rOut := waitForStreams(t, sender, receiver, 0, 5*time.Second)
+					if sIn+sOut+rIn+rOut != 0 {
+						t.Fatalf("after %d frames the streams are still counted: sender in=%d out=%d, receiver in=%d out=%d",
+							i, sIn, sOut, rIn, rOut)
+					}
+				}
 			}
 		})
 	}
