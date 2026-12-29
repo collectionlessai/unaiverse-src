@@ -343,11 +343,6 @@ func handleAddressUpdateEvents(ni *NodeInstance, sub event.Subscription) {
 	defer recoverGoroutine("handleAddressUpdateEvents")
 	defer sub.Close()
 
-	// Initialize cache immediately with current state to avoid race conditions at startup
-	ni.addrMutex.Lock()
-	ni.localAddrs = ni.host.Addrs()
-	ni.addrMutex.Unlock()
-
 	for {
 		select {
 		case <-ni.ctx.Done():

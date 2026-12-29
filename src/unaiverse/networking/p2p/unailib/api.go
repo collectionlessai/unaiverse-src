@@ -599,6 +599,12 @@ func CreateNode(
 	if err != nil {
 		return C.CString(jsonErrorResponse(fmt.Sprintf("Instance %d: Failed to create address cache subscription", instanceIndex), err))
 	}
+
+	// Fill the cache here and not in the listener: the end of this function reads it, and without probe
+	// peers nothing below waits long enough for the goroutine to have run
+	ni.addrMutex.Lock()
+	ni.localAddrs = ni.host.Addrs()
+	ni.addrMutex.Unlock()
 	go handleAddressUpdateEvents(ni, cacheSub)
 	logger.Debugf("[GO] 🧠 Instance %d: Address cache background listener started.", instanceIndex)
 
@@ -1028,14 +1034,8 @@ func DisconnectFrom(
 
 	conns := ni.host.Network().ConnsToPeer(pid)
 
-	// Reset all underlying streams before dropping connections
-	for _, conn := range conns {
-		for _, s := range conn.GetStreams() {
-			_ = s.Reset()
-		}
-	}
-
-	// Close network connections
+	// Close network connections. ClosePeer also resets their streams, after the close. A reset made before it would
+	// end the pubsub stream while the connection still looks open, and the pubsub of the peer would dial back
 	closedNetworkConn := false
 	if len(conns) > 0 {
 		logger.Debugf("[GO]   - Instance %d: Closing %d active network connection(s) to peer %s...\n", ni.instanceIndex, len(conns), pid)

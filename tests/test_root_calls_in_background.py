@@ -154,6 +154,24 @@ def test_badges_that_could_not_be_sent_go_back_to_the_world():
     asyncio.run(scenario())
 
 
+def test_the_answer_to_an_alive_message_can_ask_for_a_new_token(monkeypatch):
+    async def scenario() -> None:
+        node = _node(_Root())
+        asked, answer = [], {"was_alive": True}
+        node._Node__root = lambda api, payload: answer
+        monkeypatch.setattr(node, "get_public_peer_id", lambda: "public", raising=False)
+        monkeypatch.setattr(node, "get_world_peer_id", lambda: "world", raising=False)
+        monkeypatch.setattr(node, "get_node_token", lambda peer_ids, wait: asked.append(peer_ids), raising=False)
+        assert await node.send_alive(wait=False) is True
+        assert not asked  # A root server that does not know this field
+
+        answer["renew_token"] = True
+        assert await node.send_alive(wait=False) is True
+        assert asked == [["public", "world"]]
+
+    asyncio.run(scenario())
+
+
 def test_a_token_refresh_in_the_background_tells_whether_it_worked(monkeypatch):
     async def scenario() -> None:
         node = _node(_Root())

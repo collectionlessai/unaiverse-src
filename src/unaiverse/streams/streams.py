@@ -98,7 +98,8 @@ class Stream:
                  proc_to_stream_transforms=None,
                  delta: float = -1,
                  pubsub: bool = False,
-                 public: bool = False) -> None:
+                 public: bool = False,
+                 receipts: bool = True) -> None:
         """Initialize a Stream.
 
         Args:
@@ -116,6 +117,7 @@ class Stream:
             delta: Minimum time between samples (used when props is None).
             pubsub: Whether to broadcast via PubSub (used when props is None).
             public: Whether the stream is public (used when props is None).
+            receipts: Ask for a receipt of the samples of this stream, if the node asks for them (ask_receipts).
         """
 
         # Build props from keyword args if not provided
@@ -139,6 +141,7 @@ class Stream:
         self.data_by_uuid = {}
         self.interactions_by_uuid = {}  # Interactions tracking
         self.enabled = True
+        self.receipts = receipts
 
     @staticmethod
     def create(stream: 'Stream', name: str | None = None, group: str = 'none',
@@ -183,6 +186,14 @@ class Stream:
     def disable(self) -> None:
         """Disable the stream, preventing data from being set."""
         self.enabled = False
+
+    def enable_receipts(self) -> None:
+        """Ask for a receipt of the next samples of this stream, if the node asks for them (ask_receipts)."""
+        self.receipts = True
+
+    def disable_receipts(self) -> None:
+        """Ask for no receipt of the next samples of this stream, e.g. for a video."""
+        self.receipts = False
 
     def get_props(self) -> DataProps:
         """Return the DataProps object associated with this stream.

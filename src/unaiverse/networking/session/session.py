@@ -1224,6 +1224,18 @@ class Session:
         log.session(f"{self!r} ignored PROFILE-protocol {msg.kind} in state {self.state.value}", sub=self._sub)
         return []
 
+    def _shows_attested_node_id(self, profile: dict) -> bool:
+        """Says whether a profile of the peer shows the node-id of its token. One without a node-id does not.
+
+        Args:
+            profile: The profile, received after the token was verified.
+
+        Returns:
+            True if the two are the same, and always when no verifier is configured (the v1 path).
+        """
+        return (self.token_verifier is None or
+                (profile.get("static") or {}).get("node_id") == self.remote_node_id_hint)
+
     async def _verify_peer_token(self, token: str) -> tuple[VerifiedTokenClaims | None, str | None]:
         """Verifies an in-band peer token (RT) against the transport peer-id (async).
 
@@ -1278,8 +1290,8 @@ class Session:
 
         # RT credential check. When a root token-verifier is configured, the offer
         # must carry a token the root vouches for, bound to this transport peer-id
-        # (already proven by sig_a). The root-attested node_id then supersedes the
-        # self-asserted profile node_id for the allow-list / grant binding below.
+        # (already proven by sig_a). The root-attested node_id is the one used for the
+        # allow-list / grant binding below, and the profile must show the same.
         # No verifier (the v1 / FSM-test path) → skip, keeping the profile-based path.
         verified_claims, terr = await self._verify_peer_token(offer.get("token") or "")
         if terr:
@@ -1290,6 +1302,10 @@ class Session:
         # SignedPeerRecord to verify here.
         try:
             self.remote_profile = json.loads(bytes(offer.get("profile") or b"").decode("utf-8"))
+
+            # The hosted entity reads the node-id from the profile: it must be the attested one
+            if not self._shows_attested_node_id(self.remote_profile):
+                return await self._reject_profile(NOT_AUTHORIZED, "profile_node_id_mismatch")
         except Exception as e:
             return await self._reject_profile(LOCAL_ERROR, f"bad_profile_json:{e}")
 
@@ -1390,6 +1406,10 @@ class Session:
             return [self._fail(f"profile_decision_{terr}")]
         try:
             self.remote_profile = json.loads(bytes(decision.get("profile_b") or b"").decode("utf-8"))
+
+            # The node-id of the profile must be the attested one, as for an offer
+            if not self._shows_attested_node_id(self.remote_profile):
+                return [self._fail("profile_decision_node_id_mismatch")]
         except Exception as e:
             return [self._fail(f"profile_decision_bad_profile_b:{e}")]
 
@@ -1497,6 +1517,13 @@ class Session:
         expiry = int(grant.get("expiry_unix_ms", 0))
         if expiry < int(time.time() * 1000):
             return [self._fail("world_grant_expired")]
+
+        # The grant brings the profile of the world again: the node-id must be the attested one here too
+        try:
+            if not self._shows_attested_node_id(json.loads(bytes(grant.get("world_profile") or b"").decode("utf-8"))):
+                return [self._fail("world_grant_node_id_mismatch")]
+        except Exception as e:
+            return [self._fail(f"world_grant_bad_profile:{e}")]
 
         # The grant is unsigned. The public Session is already mutually
         # token-authenticated, so the joiner trusts the grant without verifying a

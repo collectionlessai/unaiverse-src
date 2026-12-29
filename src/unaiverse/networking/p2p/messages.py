@@ -41,6 +41,7 @@ class Msg:
     PROFILE = "profile"
     ADDRESS_UPDATE = "address_update"
     STREAM_SAMPLE = "stream_sample"
+    STREAM_SAMPLE_RECEIPT = "stream_sample_receipt"  # receiver -> sender, for the samples that ask for it
     ROLE_SUGGESTION = "role_suggestion"
     INTERACTION = "interaction"
     INTERACTION_STATUS = "interaction_status"
@@ -58,7 +59,7 @@ class Msg:
 
     # Collections
     CONTENT_TYPES = {PROFILE, ADDRESS_UPDATE,
-                     STREAM_SAMPLE, ROLE_SUGGESTION, HSM, MISC, GET_CV_FROM_ROOT,
+                     STREAM_SAMPLE, STREAM_SAMPLE_RECEIPT, ROLE_SUGGESTION, HSM, MISC, GET_CV_FROM_ROOT,
                      BADGE_SUGGESTIONS, INSPECT_ON, INSPECT_CMD, WORLD_AGENTS_LIST, CONSOLE_AND_BEHAV_STATUS,
                      STATS_UPDATE, STATS_REQUEST, STATS_RESPONSE, INTERACTION, INTERACTION_STATUS}
 
@@ -340,6 +341,10 @@ class Msg:
             if t is not None:
                 stream_sample_pb.t = t
 
+            # So is the request of a receipt
+            if sample_info.get('receipt'):
+                stream_sample_pb.receipt = True
+
             if isinstance(data, torch.Tensor):
 
                 # gzip reads the memory of the tensor through a byte view (no copy for a contiguous CPU tensor), at
@@ -439,6 +444,8 @@ class Msg:
             # Only the samples sent with a time get the key, the others keep the shape they always had
             if sample_pb.HasField("t"):
                 py_dict[name]['t'] = sample_pb.t
+            if sample_pb.receipt:
+                py_dict[name]['receipt'] = True
         return py_dict
 
     @staticmethod

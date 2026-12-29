@@ -614,10 +614,9 @@ def test_a_second_node_of_the_same_account_leaves_the_first_alone(stepped_clock,
     asyncio.run(_scenario())
 
 
-def test_a_profile_claiming_the_master_node_id_removes_nothing(stepped_clock, root_keys):
+def test_a_profile_claiming_the_master_node_id_is_refused(stepped_clock, root_keys):
     """A joiner whose profile says it is the master's node, with a token of its own
-    node: the attested node id decides, so the master is not touched and the joiner is
-    not a master."""
+    node: the two node ids differ, so the joiner is refused and the master is not touched."""
     async def _scenario():
         private_pem, public_pem = root_keys
         host = _single_master_host(public_pem)
@@ -639,8 +638,7 @@ def test_a_profile_claiming_the_master_node_id_removes_nothing(stepped_clock, ro
         await intruder.offer_public()
         await host.cycle()                               # OFFER -> decision
 
-        user = _SingleMasterWorld.ROLE_STR_TO_BITS["user"] | Agent.ROLE_WORLD_AGENT
-        assert host.conn.get_role(intruder.world_peer_id) == user
+        assert host.conn.get_role(intruder.world_peer_id) == 0
         assert host.conn.get_role(master.world_peer_id) == BROADCASTER
         assert host.conn._sm_world.is_established(master.world_peer_id)
         assert master.world_peer_id not in host.p2p_world.disconnected

@@ -312,6 +312,9 @@ class NodeConn:
         self.role_to_peer_ids = {}
         self.peer_id_to_addrs = {}
 
+        # Whether the direct stream samples of this node ask for a receipt (ask_receipts of Node)
+        self.asks_receipts = False
+
         # The per-cycle world-membership snapshot, frozen at the start of each update()
         # and read by BOTH the perimeter (via _reconcile_instance) and the chat-admission
         # gate in get_messages, so the two views never diverge inside a cycle. A roster

@@ -171,6 +171,7 @@ class InProcNodeConn:
         self._world_node_peer_id: str | None = None
         self.addresses_set: list[tuple[str, list]] = []
         self.closed_sessions: list[tuple[str, int]] = []
+        self.asks_receipts = False
 
         switchboard.register(self)
 

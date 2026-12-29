@@ -103,7 +103,8 @@ class Node:
                  talk_to_relay_based_nodes: bool = True,
                  run_hook: Callable[['Node'], None] | None = None,
                  send_stats_every: float = 30.,
-                 save_checkpoint_every: float = -1.) -> None:
+                 save_checkpoint_every: float = -1.,
+                 ask_receipts: bool = False) -> None:
         """Initializes a new instance of the Node class.
 
         Args:
@@ -132,6 +133,8 @@ class Node:
             run_hook: A function taking the Node instance as argument, called every cycle.
             send_stats_every: Send the stats update to the world every N seconds.
             save_checkpoint_every: Time interval in seconds to save the hosted entity's state to disk (< 0 not to save).
+            ask_receipts: Ask the other nodes for a receipt of each direct stream sample they accept from this node
+                (see the on_sample_receipt hook of the agent). A stream can opt out (Stream.disable_receipts).
         """
 
         # Creating the basic objects/setting the basic references
@@ -472,6 +475,7 @@ class Node:
                              public_key=self.public_key,
                              token=self.node_token,
                              local_node_id=self.node_id)
+        self.conn.asks_receipts = ask_receipts
 
         # Get first badge token
         if self.node_type is Node.WORLD:
@@ -653,16 +657,21 @@ class Node:
             that gives it (wait=False).
         """
         if not wait:
-            return self.__root_job("alive", lambda: asyncio.to_thread(self.send_alive, alive))
-        try:
-            response = self.__root("/account/node/alive",
-                                   payload={"node_id": self.node_id,
-                                            "account_token": self.unaiverse_key,
-                                            "alive": alive})
-            return response["was_alive"]
-        except Exception as e:
-            log.error(f"Error while sending alive message to server! [{e}]")
-            return False
+            async def post_and_renew() -> bool:
+                """Sends the message in a thread, then asks for a new token if the answer says so (async).
+
+                Returns:
+                    True when the node was already alive.
+                """
+                response = await asyncio.to_thread(self.__post_alive, alive)
+
+                # The name of the node changed on the server, and the token still has the old one
+                if response.get("renew_token"):
+                    self.get_node_token([self.get_public_peer_id(), self.get_world_peer_id()], wait=False)
+                return response["was_alive"]
+
+            return self.__root_job("alive", post_and_renew)
+        return self.__post_alive(alive)["was_alive"]
 
     def get_node_token(self, peer_ids: list[str], wait: bool = True) -> asyncio.Task | None:
         """Generates and retrieves a node token from the root server, then applies it.
@@ -2671,14 +2680,15 @@ class Node:
             except Exception as e:
                 log.error(f"Deferred operation on the hosted entity failed: {e}")
 
-    def __apply_stream_sample(self, msg: Msg, interact_mode: bool) -> None:
-        """Hands a received stream sample to the hosted agent, and prints it in interactive mode.
+    async def __apply_stream_sample(self, msg: Msg, interact_mode: bool) -> None:
+        """Hands a received stream sample to the hosted agent, and prints it in interactive mode (async).
 
         Args:
             msg: The STREAM_SAMPLE message.
             interact_mode: True in interactive mode (text is printed, images are saved).
         """
         added_data = self.agent.get_stream_sample(net_hash=msg.channel, sample_dict=msg.content)
+        await self.agent.send_sample_receipt(msg.sender, msg.content, added_data)
 
         # Printing messages to screen, if needed (useful when chatting with lone wolves)
         if interact_mode:
@@ -2869,10 +2879,22 @@ class Node:
 
                 if self.node_type is Node.AGENT:  # Handling the received samples
                     assert self.agent is not None
-                    self.__apply_stream_sample(msg, interact_mode)
+                    await self.__apply_stream_sample(msg, interact_mode)
                 elif self.node_type is Node.WORLD:
                     log.error("Unexpected stream samples received by this world node, sent by: " + msg.sender)
                     await self.purge(msg.sender, reason=LOCAL_ERROR)
+
+            # (F2) got the receipt of stream samples sent by the hosted agent
+            elif msg.content_type == Msg.STREAM_SAMPLE_RECEIPT:
+                log.misc("Received the receipt of a stream sample...")
+
+                if self.node_type is Node.AGENT:
+
+                    # The hook runs at the tick boundary, never inside an action of the agent
+                    async def _receipt(_sender: str = msg.sender, _content: dict = msg.content) -> None:
+                        """Runs the hook of the hosted agent (async)."""
+                        await self.agent.on_sample_receipt(_sender, _content)
+                    await self._agent_op_for_message(msg, _receipt)
 
             # (G) got interaction request (new-style, replaces ACTION_REQUEST for new agents)
             elif msg.content_type == Msg.INTERACTION:
@@ -4522,6 +4544,24 @@ class Node:
             self.__cv_mismatch_logged = True
             log.error("The root server gave a CV and a token that do not match: the profile keeps its CV until the "
                       "next refresh of the token")
+
+    def __post_alive(self, alive: bool) -> dict:
+        """Posts an alive message to the root server (blocking: it runs in a thread when in the background).
+
+        Args:
+            alive: False when the node is not alive anymore.
+
+        Returns:
+            The answer of the root server, or the one of a node that was not alive when the call failed.
+        """
+        try:
+            return self.__root("/account/node/alive",
+                               payload={"node_id": self.node_id,
+                                        "account_token": self.unaiverse_key,
+                                        "alive": alive})
+        except Exception as e:
+            log.error(f"Error while sending alive message to server! [{e}]")
+            return {"was_alive": False}
 
     def __post_dynamic_profile(self, payload: dict) -> None:
         """Posts a dynamic profile to the root server (blocking: it runs in a thread when in the background).
