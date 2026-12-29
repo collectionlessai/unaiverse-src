@@ -132,9 +132,9 @@ func TestDuplicateAndOutOfPlaceChunks(t *testing.T) {
 	}
 }
 
-// When the DataChannel fails in the middle of a message, the message starts again with the
-// next attempt on the chat stream while chunks of the first attempt still arrive on the
-// channel: they are dropped, the FIRST one included, and the message is delivered once.
+// When a stream fails in the middle of a message, the message starts again with the next
+// attempt on a new one while chunks of the first attempt still arrive on the old: they are
+// dropped, the FIRST one included, and the message is delivered once.
 // Attempts wrap around after 31.
 func TestStaleChunksOfAnOlderAttemptAreDropped(t *testing.T) {
 	withChunks(t, 1024, 0)

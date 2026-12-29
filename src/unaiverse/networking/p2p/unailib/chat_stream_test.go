@@ -25,6 +25,24 @@ import (
 
 const chatTestChannel = "sender::dm:receiver-test"
 
+// fakeClock is the clock of an instance under test: it moves only when the test says so.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
 // newChatNode returns an instance with what the chat stream needs: a host with the chat
 // handler, the table of the streams and the store. With no option the host listens on the
 // loopback.
@@ -305,6 +323,46 @@ func TestChatStreamMovesToADirectConnection(t *testing.T) {
 	}
 }
 
+// checkClosingIsNotAnError sends a frame from a to b, closes their connection and checks that the reader of the chat
+// stream of each logs it as a reset and not as an error.
+func checkClosingIsNotAnError(t *testing.T, a, b *NodeInstance, channel string) {
+	t.Helper()
+	sendChat(t, a, b.host.ID(), channel, "m")
+	waitQueued(t, b, channel, "m")
+	streams := []*persistentStream{chatEntry(a, b.host.ID()), chatEntry(b, a.host.ID())}
+	stop := captureWarnings(t, "Stream ")
+	a.host.Network().ClosePeer(b.host.ID())
+	for _, ps := range streams {
+		waitClosed(t, "the chat stream", ps.done)
+	}
+	lines := stop()
+	if len(lines) != 2 || !strings.HasSuffix(lines[0], " reset.") || !strings.HasSuffix(lines[1], " reset.") {
+		t.Fatalf("log of the closing: %q", lines)
+	}
+}
+
+// A WebRTC connection that closes is logged like one of the other transports. The error that a reader gets changes from
+// time to time with the order in which the layers of WebRTC end, so the closing is repeated.
+func TestClosedWebRTCConnectionIsNotLoggedAsAnError(t *testing.T) {
+	useSessionTestSettings(t, 8<<20)
+	t.Run("WebRTC-Direct", func(t *testing.T) {
+		listen := libp2p.ListenAddrStrings("/ip4/127.0.0.1/udp/0/webrtc-direct")
+		a, b := newChatNode(t, listen), newChatNode(t, listen)
+		for i := range 20 {
+			connectNodes(t, a.host, b.host)
+			checkClosingIsNotAnError(t, a, b, fmt.Sprintf("%s-%d", chatTestChannel, i))
+		}
+	})
+	t.Run("/webrtc", func(t *testing.T) {
+		a, b := newRelayedNode(t), newRelayedNode(t)
+		relayedLink(t, newChatRelay(t, true), a.host, b.host)
+		waitUntil(t, "the upgrade on the two sides", func() bool {
+			return bestConnRank(a, b.host.ID()) == connRankDirect && bestConnRank(b, a.host.ID()) == connRankDirect
+		})
+		checkClosingIsNotAnError(t, a, b, chatTestChannel)
+	})
+}
+
 // The rank of a connection is read the same way on its two ends: a direct one is the best,
 // then the circuit of a relay with no limits (a world host), then the one of a relay with
 // limits (an infrastructure relay).
@@ -343,23 +401,6 @@ func TestConnectionsAreRankedDirectThenCircuitThenLimitedCircuit(t *testing.T) {
 	}
 	if !(connRankDirect > connRankRelayed && connRankRelayed > connRankLimited) {
 		t.Errorf("the ranks are out of order")
-	}
-}
-
-// The path that the inspector shows follows the connections: relayed until a direct one appears.
-func TestAPeerIsRelayedUntilADirectConnectionAppears(t *testing.T) {
-	useSessionTestSettings(t, 8<<20)
-	alice, bob := newChatNode(t), newChatNode(t)
-	if isRelayed(alice, bob.host.ID()) {
-		t.Errorf("a peer without a connection is not relayed")
-	}
-	relayedLink(t, newChatRelay(t, false), alice.host, bob.host)
-	if !isRelayed(alice, bob.host.ID()) || !isRelayed(bob, alice.host.ID()) {
-		t.Errorf("both ends should see the relay")
-	}
-	directLink(t, alice.host, bob.host)
-	if isRelayed(alice, bob.host.ID()) || isRelayed(bob, alice.host.ID()) {
-		t.Errorf("both ends should see the direct connection")
 	}
 }
 

@@ -26,6 +26,9 @@ const defaultRelayDelay = 10 * time.Millisecond
 // rankDefaultRelaysLast is a network.DialRanker. It is the default one of go-libp2p, except
 // that the circuits of defaultRelays start after the ones of any other relay. When there is no
 // other relay nothing changes, since there is no better circuit to wait for.
+//
+// A node with /webrtc announces each circuit in two forms, so the ones of another relay are four
+// and not two: the first of defaultRelays starts after 760 ms and not 260.
 func rankDefaultRelaysLast(addrs []ma.Multiaddr) []network.AddrDelay {
 	var ours, others []ma.Multiaddr
 	for _, a := range addrs {

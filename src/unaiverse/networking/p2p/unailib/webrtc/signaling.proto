@@ -1,0 +1,18 @@
+// The message of /webrtc-signaling/0.0.1, from the libp2p specs (webrtc/webrtc.md). The names of the package and of the
+// message do not travel: they only have to be unique in the process.
+syntax = "proto2";
+
+package unaiverse.webrtc;
+
+option go_package = "./libp2pwebrtc";
+
+message SignalingMessage {
+  enum Type {
+    SDP_OFFER = 0;
+    SDP_ANSWER = 1;
+    ICE_CANDIDATE = 2;
+  }
+
+  optional Type type = 1;
+  optional string data = 2; // an SDP, or the JSON of an RTCIceCandidateInit
+}

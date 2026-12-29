@@ -50,11 +50,10 @@ func TestStopMessageStopsTheMessageBeingWrittenBeforeItsNextChunk(t *testing.T) 
 	pid := testPeer(t, 0)
 
 	// A large message of five chunks: the writer waits after its first one
-	chunks := 0
 	firstWritten := make(chan struct{})
 	goOn := make(chan struct{})
 	store.writeChunked = func(pid peer.ID, seq uint64, cp *chunkedPayload) error {
-		write := store.stoppable(pid, seq, func(frame []byte) error { chunks++; return nil })
+		write := store.stoppable(pid, seq)
 		for i := 0; i < 5; i++ {
 			if err := write([]byte{byte(i)}); err != nil {
 				return fmt.Errorf("chunk %d of message %d: %w", i, seq, err)
@@ -79,10 +78,7 @@ func TestStopMessageStopsTheMessageBeingWrittenBeforeItsNextChunk(t *testing.T) 
 	close(goOn)
 	waitFor(t, "the queue to empty", func() bool { n, running := queueState(store, pid); return n == 0 && !running })
 
-	if chunks != 1 {
-		t.Fatalf("%d chunks written, want 1 (the one before the stop)", chunks)
-	}
-	sameFrames(t, "written after it", f.writtenFrames(), "after")
+	sameFrames(t, "written", f.writtenFrames(), "\x00", "after") // of the large message, the chunk before the stop
 	events := store.PopEvents()
 	dropped := eventsOf(events, SendEventQueueDropped)
 	if len(dropped) != 1 || dropped[0].Reason != SendDroppedReceiverStopped || dropped[0].FromSeq != seq {

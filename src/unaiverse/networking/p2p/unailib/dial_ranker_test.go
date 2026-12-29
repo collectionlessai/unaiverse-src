@@ -14,6 +14,8 @@ import (
 	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/client"
 	ma "github.com/multiformats/go-multiaddr"
+
+	libp2pwebrtc "unailib/webrtc"
 )
 
 // The circuits of a peer behind a NAT: two through a relay of ours and two through its world.
@@ -66,6 +68,19 @@ func TestDialRankerChangesNothingWithoutAnotherRelay(t *testing.T) {
 		if !maps.Equal(got, want) {
 			t.Errorf("%s: delays %v, want %v", name, got, want)
 		}
+	}
+}
+
+// With /webrtc the bare address starts at once, and our circuits still start after the ones of the world, which
+// come in two forms.
+func TestOurCircuitsStartLastWithWebRTC(t *testing.T) {
+	delays := delaysWith(libp2pwebrtc.DialRanker(rankDefaultRelaysLast),
+		ourQUIC, "/webrtc", worldQUIC, worldQUIC+"/webrtc", worldTCP, worldTCP+"/webrtc")
+	if d := delays["/webrtc"]; d != 0 {
+		t.Errorf("/webrtc starts after %v, want at once", d)
+	}
+	if d, want := delays[ourQUIC], 760*time.Millisecond; d != want {
+		t.Errorf("our circuit starts after %v, want %v", d, want)
 	}
 }
 

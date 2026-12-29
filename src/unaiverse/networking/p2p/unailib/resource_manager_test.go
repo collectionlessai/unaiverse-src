@@ -64,8 +64,8 @@ func checkBurst(t *testing.T, admitted int, elapsed time.Duration, err error) {
 }
 
 // captureWarnings sends the WARN lines of the loggers to the test until the function it
-// returns is called, which gives back those of the resource manager.
-func captureWarnings(t *testing.T) func() []string {
+// returns is called, which gives back those that contain the text.
+func captureWarnings(t *testing.T, text string) func() []string {
 	t.Helper()
 	previous, err := golog.SubsystemLevelName("unailib")
 	if err != nil {
@@ -85,7 +85,7 @@ func captureWarnings(t *testing.T) func() []string {
 		defer close(done)
 		scanner := bufio.NewScanner(pipe)
 		for scanner.Scan() {
-			if strings.Contains(scanner.Text(), "resource manager refused") {
+			if strings.Contains(scanner.Text(), text) {
 				lines = append(lines, scanner.Text())
 			}
 		}
@@ -112,7 +112,7 @@ func TestNodeResourceManagerAdmitsAClassBehindOneAddress(t *testing.T) {
 // The rate still bounds a flood from one address: past the burst a new connection from it
 // is refused, one from another address is not, and the refusals make one WARN line.
 func TestNodeConnRateLimitStillBitesPastTheBurst(t *testing.T) {
-	stop := captureWarnings(t)
+	stop := captureWarnings(t, "resource manager refused")
 	rm := nodeResourceManager(t, 7)
 	flooder := func(i int) string { return fmt.Sprintf("/ip4/31.158.55.148/tcp/%d", 10000+i) }
 	admitted, elapsed, err := admitUntilRefused(t, rm, flooder, 2*MaxConnsPerAddress)

@@ -33,12 +33,14 @@ import (
 	ping "github.com/libp2p/go-libp2p/p2p/protocol/ping"
 	quic "github.com/libp2p/go-libp2p/p2p/transport/quic"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
-	webrtc "github.com/libp2p/go-libp2p/p2p/transport/webrtc"
+	webrtcdirect "github.com/libp2p/go-libp2p/p2p/transport/webrtc"
 	ws "github.com/libp2p/go-libp2p/p2p/transport/websocket"
 	webtransport "github.com/libp2p/go-libp2p/p2p/transport/webtransport"
 	ma "github.com/multiformats/go-multiaddr"
 	manet "github.com/multiformats/go-multiaddr/net"
 	pwebrtc "github.com/pion/webrtc/v4"
+
+	libp2pwebrtc "unailib/webrtc"
 )
 
 // recoverToCString is a defer helper for the exported FFI functions that return
@@ -273,7 +275,6 @@ func CreateNode(
 		persistentChatStreams: make(map[peer.ID]*persistentStream),
 		disconnectionTimers:   make(map[peer.ID]context.CancelFunc),
 		messageStore:          newMessageStore(),
-		webrtcConnections:     make(map[peer.ID]*WebRTCConn),
 	}
 	ni.ctx, ni.cancel = context.WithCancel(context.Background())
 	ni.sendStore = newInstanceSendStore(ni)
@@ -425,11 +426,14 @@ func CreateNode(
 			libp2p.ShareTCPListener(),
 			libp2p.Transport(quic.NewTransport),
 			libp2p.Transport(webtransport.New),
-			libp2p.Transport(webrtc.New),
+			libp2p.Transport(webrtcdirect.New),
 		)
 	} else {
 		options = append(options, libp2p.ConnectionGater(onlyWSSGater{}))
 	}
+
+	// libp2p takes a single address factory: the parts of the setup below replace this one or wrap it.
+	addrsFactory := func(addrs []ma.Multiaddr) []ma.Multiaddr { return addrs }
 
 	// Add WebSocket transport, with or without TLS based on cert availability
 	if cfg.TLS.Domain != "" {
@@ -441,7 +445,7 @@ func CreateNode(
 		}
 		tlsConfig := &tls.Config{Certificates: []tls.Certificate{cert}}
 		// let's also create a custom address factory to ensure we always advertise the correct domain name
-		domainAddressFactory := func(addrs []ma.Multiaddr) []ma.Multiaddr {
+		addrsFactory = func(addrs []ma.Multiaddr) []ma.Multiaddr {
 			// Replace the IP part of the WSS address with our domain.
 			result := make([]ma.Multiaddr, 0, len(addrs))
 			for _, addr := range addrs {
@@ -462,25 +466,30 @@ func CreateNode(
 			}
 			return result
 		}
-		options = append(options,
-			libp2p.Transport(ws.New, ws.WithTLSConfig(tlsConfig)),
-			libp2p.AddrsFactory(domainAddressFactory),
-		)
+		options = append(options, libp2p.Transport(ws.New, ws.WithTLSConfig(tlsConfig)))
 		logger.Debugf("[GO]   - Instance %d: Loaded custom TLS certificate and key for WSS.\n", instanceIndex)
 	} else if cfg.TLS.AutoTLS {
 		// No certificates, create them automatically
-		options = append(options,
-			libp2p.Transport(ws.New, ws.WithTLSConfig(certManager.TLSConfig())),
-			libp2p.AddrsFactory(certManager.AddressFactory()),
-		)
+		options = append(options, libp2p.Transport(ws.New, ws.WithTLSConfig(certManager.TLSConfig())))
+		addrsFactory = certManager.AddressFactory()
 	} else {
 		// No certificates, use plain WS
 		logger.Debugf("[GO]   - Instance %d: No certificates found, setting up non-secure WebSocket.\n", instanceIndex)
 		options = append(options, libp2p.Transport(ws.New))
 	}
 
+	ni.iceConfig = cfg.WebRTC.ICEConfig
+	// The /webrtc transport itself needs the host, and is added below. With OnlyWSS there is none: its connections
+	// run on UDP.
+	useWebRTC := cfg.WebRTC.Enabled && !cfg.Network.OnlyWSS
+	dialRanker := rankDefaultRelaysLast
+	if useWebRTC {
+		addrsFactory = libp2pwebrtc.AddrsFactory(addrsFactory)
+		dialRanker = libp2pwebrtc.DialRanker(dialRanker)
+	}
+	options = append(options, libp2p.AddrsFactory(addrsFactory))
 	// Every option of the swarm goes in this call: a second SwarmOpts would replace it with no error.
-	options = append(options, libp2p.SwarmOpts(swarm.WithDialRanker(rankDefaultRelaysLast)))
+	options = append(options, libp2p.SwarmOpts(swarm.WithDialRanker(dialRanker)))
 
 	// EnableRelay (the ability to *use* relays) is default, we can explicitly disable it if needed.
 	if !cfg.Relay.EnableClient {
@@ -546,6 +555,16 @@ func CreateNode(
 	}
 	ni.host = host
 	logger.Infof("[GO] ✅ Instance %d: Host created with ID: %s\n", instanceIndex, ni.host.ID())
+
+	// Before any outbound connection, for the same reason as the chat handler below.
+	if useWebRTC {
+		ni.webrtcTransport, err = libp2pwebrtc.New(ni.host, func(turn bool) pwebrtc.Configuration {
+			return getWebRTCConfig(ni, turn)
+		})
+		if err != nil {
+			return C.CString(jsonErrorResponse(fmt.Sprintf("Instance %d: Failed to add the WebRTC transport", instanceIndex), err))
+		}
+	}
 
 	// Construct the libp2p ping service so the Session keep-alive (Python-side) can
 	// run /ipfs/ping/1.0.0 round-trips on demand. Registers the inbound handler too,
@@ -674,14 +693,10 @@ func CreateNode(
 	}
 	logger.Debugf("[GO] ✅ Instance %d: PubSub (GossipSub) initialized.\n", instanceIndex)
 
-	// --- WebRTC Signaling Handler ---
-	if cfg.WebRTC.Enabled {
-		if cfg.WebRTC.ICEConfig != nil {
-			ni.iceConfig = cfg.WebRTC.ICEConfig
+	if ni.webrtcTransport != nil {
+		if err := upgradeRelayedPeers(ni, ni.webrtcTransport.Connect); err != nil {
+			return C.CString(jsonErrorResponse(fmt.Sprintf("Instance %d: Failed to watch for relayed peers", instanceIndex), err))
 		}
-		setupWebRTCSignalHandler(ni)
-		autoUpgradeWebRTC(ni)
-		logger.Debugf("[GO] ✅ Instance %d: WebRTC signaling handler registered.\n", instanceIndex)
 	}
 
 	// --- Get Final Addresses ---
@@ -1009,24 +1024,6 @@ func DisconnectFrom(
 	// A peer the node disconnects from is given up, as a relay too.
 	forgetRelaySlot(ni, pid)
 
-	// --- Close WebRTC Connection (if exists) ---
-	ni.webrtcMutex.Lock()
-	wconn, hasWebRTC := ni.webrtcConnections[pid]
-	if hasWebRTC {
-		delete(ni.webrtcConnections, pid)
-	}
-	ni.webrtcMutex.Unlock()
-
-	if hasWebRTC {
-		logger.Debugf("[GO]   - Instance %d: Closing WebRTC connection to %s\n", ni.instanceIndex, pid)
-		if wconn.dc != nil {
-			wconn.dc.Close()
-		}
-		if wconn.pc != nil {
-			wconn.pc.Close()
-		}
-	}
-
 	// Clean up application-level map
 	ni.streamsMutex.Lock()
 	_, exists := ni.persistentChatStreams[pid]
@@ -1077,7 +1074,7 @@ func DisconnectFrom(
 // Returns:
 //   - *C.char: A JSON string containing a list of connected peers' information.
 //     Structure: `{"state":"Success", "message": [ExtendedPeerInfo, ...]}` or `{"state":"Error", "message":"..."}`.
-//     Each `ExtendedPeerInfo` object has `id`, `addrs`, `connected_at`, `direction`, `misc` and `relayed`.
+//     Each `ExtendedPeerInfo` object has `id`, `addrs`, `connected_at`, `direction`, `misc`, `path` and `relayed`.
 //   - IMPORTANT: The caller MUST free the returned C string using `FreeString`.
 //
 //export GetConnectedPeers
@@ -1105,7 +1102,8 @@ func GetConnectedPeers(
 
 	// The path of a peer changes while it is connected, so it is read now and outside the lock.
 	for i := range peersList {
-		peersList[i].Relayed = isRelayed(ni, peersList[i].ID)
+		peersList[i].Path = peerPath(ni, peersList[i].ID)
+		peersList[i].Relayed = peersList[i].Path != peerPathDirect
 	}
 
 	// logger.Debugf("[GO] ℹ️ Instance %d: Reporting %d currently tracked and active peers.\n", ni.instanceIndex, len(peersList))
@@ -1270,45 +1268,6 @@ func GetReachability(instanceIndexC C.int) (ret *C.char) {
 	return C.CString(jsonSuccessResponse(ni.getIsPublic()))
 }
 
-// GetWebRTCConnections returns a JSON array of all peers that currently have
-// an active WebRTC DataChannel with this node instance.
-//
-// Each element: {"peer_id": "...", "state": "open"|"other", "path": "direct"|"turn"|"unknown"},
-// path being what the selected candidate pair runs on (a TURN allocation or not).
-// The caller MUST free the returned string with FreeString.
-//
-//export GetWebRTCConnections
-func GetWebRTCConnections(instanceIndexC C.int) (ret *C.char) {
-	defer recoverToCString(&ret, "GetWebRTCConnections")
-	ni, err := getInstance(int(instanceIndexC))
-	if err != nil {
-		return C.CString(jsonErrorResponse(fmt.Sprintf("Invalid instance index: %d", int(instanceIndexC)), err))
-	}
-
-	type entry struct {
-		PeerID string `json:"peer_id"`
-		State  string `json:"state"`
-		Path   string `json:"path"`
-	}
-
-	ni.webrtcMutex.RLock()
-	result := make([]entry, 0, len(ni.webrtcConnections))
-	for pid, conn := range ni.webrtcConnections {
-		stateStr := "other"
-		if conn.dc != nil && conn.dc.ReadyState() == pwebrtc.DataChannelStateOpen {
-			stateStr = "open"
-		}
-		path := "unknown"
-		if conn.pc != nil {
-			path, _, _ = strings.Cut(webRTCPath(conn.pc), " ")
-		}
-		result = append(result, entry{PeerID: pid.String(), State: stateStr, Path: path})
-	}
-	ni.webrtcMutex.RUnlock()
-
-	return C.CString(jsonSuccessResponse(result))
-}
-
 // UpdateICEConfig updates the (pointer to the) ICE configuration, useful when updating the list of TURN servers
 //
 //export UpdateICEConfig
@@ -1432,10 +1391,10 @@ func SendMessageToPeer(
 			return C.CString(sendDirectMessageNow(ni, pid, goChannel, borrowed))
 		}
 
-		// Only queued here: the writer of the queue of the peer does the rest (the choice
-		// between the WebRTC DataChannel and the chat stream, the dial, the write), so the
-		// call returns at once whatever the state of the peer. Success means "queued", with
-		// the sequence number of the message; a full queue refuses with code queue_full.
+		// Only queued here: the writer of the queue of the peer does the rest (the dial, the
+		// write), so the call returns at once whatever the state of the peer. Success means
+		// "queued", with the sequence number of the message; a full queue refuses with code
+		// queue_full.
 		seq, code, message, err := queueDirectMessage(ni, pid, goChannel, borrowed)
 		if code != "" {
 			return C.CString(jsonErrorResponseWithCode(message, code, err))

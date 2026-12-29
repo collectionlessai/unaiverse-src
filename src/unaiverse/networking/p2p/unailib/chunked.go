@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
-	pwebrtc "github.com/pion/webrtc/v4"
 )
 
 // A direct message larger than chunkSize, to a peer whose HELLO said CAP_CHUNKED_FRAMES,
@@ -26,20 +24,15 @@ import (
 //	FIRST only: [u64 total length][u8 channel length][channel]
 //	[data]
 //
-// The chunks travel on the WebRTC DataChannel of the peer when one is open (as the small
-// messages do, so that the order of the two kinds is kept), else on the chat stream; a
-// DataChannel carries each chunk frame in its own pieces (writeFrameToWebRTCDataChannel).
-//
 // The receiver reassembles one message per peer, keyed by its sequence number, and
 // delivers it whole when the LAST chunk arrives. When a write fails, the writer sends
 // the message again from its first chunk (a written chunk may never have reached the
-// receiver, which cannot say what it got), on a new stream or on the chat stream when the
-// DataChannel failed. Bits 2 to 6 of the flags are the attempt: every new start of a
-// message has the next one (modulo 32). A FIRST chunk of a newer attempt of the message
-// under reassembly starts it over; a chunk of another attempt or message is a stale chunk
-// of the path that failed, still arriving on it, and is dropped alone. A peer that never
-// said CAP_CHUNKED_FRAMES (older nodes, browsers) keeps getting legacy frames, up to
-// MaxMessageSize.
+// receiver, which cannot say what it got), on a new stream. Bits 2 to 6 of the flags are
+// the attempt: every new start of a message has the next one (modulo 32). A FIRST chunk of
+// a newer attempt of the message under reassembly starts it over; a chunk of another
+// attempt or message is a stale chunk of the stream that failed, still arriving on it, and
+// is dropped alone. A peer that never said CAP_CHUNKED_FRAMES (older nodes, browsers) keeps
+// getting legacy frames, up to MaxMessageSize.
 
 const (
 	capChunkedFrames = 1 << 0 // CAP_CHUNKED_FRAMES of sess_msg.py
@@ -61,13 +54,12 @@ var popBatchMaxBytes = 1536 * 1024 * 1024
 // The limits of the chunked frames, set by ConfigureSendQueues (all from Python, no
 // defaults here): chunkSize 0 means no chunked frames at all.
 var (
-	chunkSize                  int
-	sendChunkSize              int   // The chunks this node writes: at most chunkSize (0: chunkSize)
-	chunkedMaxMessageSize      int64 // 0: no limit
-	reassemblyMaxBytesPerPeer  int64 // 0: chunkedMaxMessageSize
-	reassemblyMaxBytesTotal    int64 // 0: no limit
-	reassemblyTimeout          time.Duration
-	chunkedFramesConfiguredErr = fmt.Errorf("chunked frames not configured")
+	chunkSize                 int
+	sendChunkSize             int   // The chunks this node writes: at most chunkSize (0: chunkSize)
+	chunkedMaxMessageSize     int64 // 0: no limit
+	reassemblyMaxBytesPerPeer int64 // 0: chunkedMaxMessageSize
+	reassemblyMaxBytesTotal   int64 // 0: no limit
+	reassemblyTimeout         time.Duration
 )
 
 // peerLimits is what a peer can receive, as its Session told Python.
@@ -148,45 +140,6 @@ func buildChunkFrameOf(seq uint64, index uint32, attempt uint8, file, first, las
 	return buf.Bytes()
 }
 
-// writeChunkedMessage writes a message as chunk frames, from its first chunk (see
-// writeLargeMessage), with no progress events. The writer of a send queue does the same
-// with its progress events (newInstanceSendStore); it is the only one that touches cp.attempt.
-func writeChunkedMessage(ni *NodeInstance, pid peer.ID, seq uint64, cp *chunkedPayload) error {
-	return writeLargeMessage(ni, pid, seq, transferChunked, int64(len(cp.payload)), func(write func([]byte) error) error {
-		return writeChunks(seq, cp, write, nil)
-	})
-}
-
-// writeLargeMessage writes a message as chunk frames, with start, on the DataChannel of the
-// peer when one is open, else on its chat stream; each frame has the write deadline of its
-// own size. A DataChannel that fails in the middle of the message is left for the chat
-// stream, where the message starts again with the next attempt (start takes it each time);
-// a permanent error ends it at once.
-func writeLargeMessage(ni *NodeInstance, pid peer.ID, seq uint64, kind string, size int64, start func(write func([]byte) error) error) error {
-	if chunkSize <= 0 {
-		return chunkedFramesConfiguredErr
-	}
-	if wconn := openDataChannel(ni, pid); wconn != nil {
-		err := start(func(frame []byte) error { return writeChunkToDataChannel(ni, wconn, frame) })
-		if err == nil {
-			logger.Infof("[GO] 📤 Instance %d: Sent a %s message (%d bytes) to %s via WebRTC DataChannel\n", ni.instanceIndex, kind, size, pid)
-			return nil
-		}
-		var permanent *permanentSendError
-		if errors.As(err, &permanent) {
-			return err
-		}
-		logger.Warnf("[GO] ⚠️ Instance %d: WebRTC send of message %d to %s failed (%v), sending it again on a stream\n", ni.instanceIndex, seq, pid, err)
-	}
-	return start(func(frame []byte) error {
-		message, err := sendFrameOnChatStream(ni, pid, frame)
-		if err != nil {
-			return fmt.Errorf("%s %w", message, err)
-		}
-		return nil
-	})
-}
-
 // writeChunks writes all the chunks of an in-memory message with the next attempt, telling
 // progress (when not nil) the bytes written after each chunk.
 func writeChunks(seq uint64, cp *chunkedPayload, write func(frame []byte) error, progress func(sent, total uint64, attempt uint8)) error {
@@ -231,51 +184,6 @@ func chunkSizeToSend() int {
 	return chunkSize
 }
 
-// dataChannelPoll is how often a chunk waiting for room on a DataChannel looks again.
-const dataChannelPoll = 2 * time.Millisecond
-
-// writeChunkToDataChannel writes one chunk frame on a DataChannel once what the channel
-// still has to send is at most one chunk: a DataChannel takes all that it is given into
-// memory, so a large message must not be handed to it at once. The wait has the write
-// deadline of a chat stream: with a stall deadline (chatWriteStallTimeout) it fails only when
-// the channel sent nothing for that long, else it has the deadline of the size of the frame;
-// a channel that closes ends it.
-func writeChunkToDataChannel(ni *NodeInstance, wconn *WebRTCConn, frame []byte) error {
-	var deadline time.Time
-	stall := chatWriteStallTimeout
-	if stall > 0 {
-		deadline = time.Now().Add(stall)
-	} else if timeout := chatWriteTimeout(len(frame)); timeout > 0 {
-		deadline = time.Now().Add(timeout)
-	}
-	buffered := wconn.dc.BufferedAmount()
-	for wconn.dc.BufferedAmount() > uint64(chunkSizeToSend()) {
-		if wconn.dc.ReadyState() != pwebrtc.DataChannelStateOpen {
-			return fmt.Errorf("the DataChannel closed")
-		}
-
-		// The stall deadline moves on whenever the channel sent something
-		if now := wconn.dc.BufferedAmount(); stall > 0 && now < buffered {
-			deadline = time.Now().Add(stall)
-			buffered = now
-		} else if now > buffered {
-			buffered = now
-		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			if stall > 0 {
-				return fmt.Errorf("the DataChannel sent nothing for %v (%d bytes still to send)", stall, wconn.dc.BufferedAmount())
-			}
-			return fmt.Errorf("the DataChannel did not drain in time (%d bytes still to send)", wconn.dc.BufferedAmount())
-		}
-		select {
-		case <-ni.ctx.Done():
-			return ni.ctx.Err()
-		case <-time.After(dataChannelPoll):
-		}
-	}
-	return writeFrameToWebRTCDataChannel(wconn, frame)
-}
-
 // partialMessage is a message under reassembly.
 type partialMessage struct {
 	seq      uint64
@@ -283,7 +191,6 @@ type partialMessage struct {
 	next     uint32
 	total    uint64
 	channel  string
-	protocol string    // Of the path of its FIRST chunk, as the message is queued with
 	buf      []byte    // An in-memory message
 	sink     *fileSink // A file message (file.go)
 	got      uint64    // Bytes received
@@ -356,25 +263,7 @@ func readChunkFrame(ni *NodeInstance, s io.Reader, from peer.ID, bodyLen uint32)
 		logger.Errorf("[GO] ❌ Instance %d: error reading a chunk frame from %s: %v\n", ni.instanceIndex, from, err)
 		return false
 	}
-	return addChunk(ni, from, body, UnaiverseChatProtocol)
-}
-
-// isChunkFrame tells whether a whole frame (its length included) is a chunk frame.
-func isChunkFrame(frame []byte) bool {
-	return len(frame) >= 4 && binary.BigEndian.Uint32(frame[0:4])&chunkFrameFlag != 0
-}
-
-// receiveDataChannelChunk adds a chunk frame that came whole on a DataChannel (its length
-// included) to the message under reassembly of the peer. A frame that breaks the rules
-// is dropped, with the message under reassembly: the channel has no stream to reset.
-func receiveDataChannelChunk(ni *NodeInstance, from peer.ID, frame []byte) {
-	bodyLen := binary.BigEndian.Uint32(frame[0:4]) &^ chunkFrameFlag
-	if !chunkBodyLenOK(ni, from, bodyLen) || int(bodyLen) != len(frame)-4 {
-		logger.Errorf("[GO] ❌ Instance %d: chunk frame of %d bytes (%d declared) from %s on the WebRTC DataChannel refused.\n", ni.instanceIndex, len(frame)-4, bodyLen, from)
-		ni.reassembly.Drop(from)
-		return
-	}
-	addChunk(ni, from, frame[4:], UnaiverseWebRTCSignalProtocol)
+	return addChunk(ni, from, body)
 }
 
 // chunkBodyLenOK tells whether the body of a chunk frame can be as long as it says.
@@ -392,10 +281,10 @@ func newerAttempt(a, b uint8) bool {
 	return d != 0 && d < (chunkAttemptMask+1)/2
 }
 
-// addChunk adds the body of one chunk frame, which came on the path of the given protocol,
-// to the message under reassembly of the peer, storing the message when it is complete. It
-// returns false on a protocol violation or a limit: the message under reassembly is gone.
-func addChunk(ni *NodeInstance, from peer.ID, body []byte, protocol string) bool {
+// addChunk adds the body of one chunk frame to the message under reassembly of the peer,
+// storing the message when it is complete. It returns false on a protocol violation or a
+// limit: the message under reassembly is gone.
+func addChunk(ni *NodeInstance, from peer.ID, body []byte) bool {
 	seq := binary.BigEndian.Uint64(body[0:8])
 	index := binary.BigEndian.Uint32(body[8:12])
 	flags := body[12]
@@ -434,7 +323,7 @@ func addChunk(ni *NodeInstance, from peer.ID, body []byte, protocol string) bool
 		if uint64(len(data)) > total {
 			return false
 		}
-		p = &partialMessage{seq: seq, attempt: attempt, next: 1, protocol: protocol, total: total, channel: channel, lastSeen: time.Now()}
+		p = &partialMessage{seq: seq, attempt: attempt, next: 1, total: total, channel: channel, lastSeen: time.Now()}
 		if flags&chunkFlagFile != 0 {
 			dir := incomingDirOf(ni)
 			if dir == "" || !acceptFiles {
@@ -497,7 +386,7 @@ func addChunk(ni *NodeInstance, from peer.ID, body []byte, protocol string) bool
 			r.failLocked(ni, from, "wrong_length")
 			return false
 		}
-		channel, payload, protocol := p.channel, p.buf, p.protocol
+		channel, payload := p.channel, p.buf
 		if p.sink != nil {
 			msg, files, err := p.sink.finish()
 			if err != nil {
@@ -507,12 +396,12 @@ func addChunk(ni *NodeInstance, from peer.ID, body []byte, protocol string) bool
 			}
 			r.dropLocked(from)
 			logger.Infof("[GO] 📨 Instance %d: Received a file message (%d bytes, %d files) on channel '%s' from %s.\n", ni.instanceIndex, len(msg), len(files), channel, from)
-			storeReceivedMessageWithFiles(ni, from, channel, protocol, msg, files)
+			storeReceivedMessageWithFiles(ni, from, channel, UnaiverseChatProtocol, msg, files)
 			return true
 		}
 		r.dropLocked(from)
 		logger.Infof("[GO] 📨 Instance %d: Received a chunked message (%d bytes) on channel '%s' from %s.\n", ni.instanceIndex, len(payload), channel, from)
-		storeReceivedMessage(ni, from, channel, protocol, payload)
+		storeReceivedMessage(ni, from, channel, UnaiverseChatProtocol, payload)
 	}
 	return true
 }

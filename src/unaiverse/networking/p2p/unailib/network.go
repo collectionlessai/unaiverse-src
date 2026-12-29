@@ -5,7 +5,6 @@ import (
 	"container/list"
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -20,7 +19,8 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	autorelay "github.com/libp2p/go-libp2p/p2p/host/autorelay"
 	ma "github.com/multiformats/go-multiaddr"
-	pwebrtc "github.com/pion/webrtc/v4"
+
+	libp2pwebrtc "unailib/webrtc"
 )
 
 func loadOrCreateIdentity(keyPath string) (crypto.PrivKey, error) {
@@ -195,20 +195,6 @@ func setupNotifiers(ni *NodeInstance) {
 
 			// Check if this is the LAST connection to this peer
 			if len(ni.host.Network().ConnsToPeer(remotePeerID)) == 0 {
-				// Check if the peer has an active WebRTC connection (they are handled separately).
-				ni.webrtcMutex.RLock()
-				wconn, hasWebRTC := ni.webrtcConnections[remotePeerID]
-				ni.webrtcMutex.RUnlock()
-
-				if hasWebRTC {
-					if wconn.dc != nil {
-						if wconn.dc.ReadyState() == pwebrtc.DataChannelStateOpen {
-							logger.Debugf("[GO] 🛡️ Instance %d: DisconnectedF: libp2p connection dropped, but WebRTC is alive for %s. Bypassing cleanup.\n", ni.instanceIndex, remotePeerID)
-							return
-						}
-					}
-				}
-
 				// If it's a friendlyPeer, wait for the grace period, otherwise close immediately
 				ni.peersMutex.RLock()
 				_, isFriendly := ni.friendlyPeers[remotePeerID]
@@ -331,7 +317,7 @@ func enforceProtocolCompliance(ni *NodeInstance) {
 
 				isCompliant := false
 				for _, proto := range idEvt.Protocols {
-					if string(proto) == UnaiverseChatProtocol || string(proto) == UnaiverseWebRTCSignalProtocol {
+					if string(proto) == UnaiverseChatProtocol {
 						isCompliant = true
 						break
 					}
@@ -347,118 +333,6 @@ func enforceProtocolCompliance(ni *NodeInstance) {
 				} else {
 					logger.Debugf("[GO] ✅ Instance %d: Peer %s verified compliant.", ni.instanceIndex, idEvt.Peer)
 				}
-			}
-		}
-	}()
-}
-
-// autoUpgradeWebRTC listens for newly identified peers. To one that is reached through a
-// relay alone, on a circuit this node dialled, it offers a WebRTC DataChannel, after the
-// head start of the paths that need no offer (WebRTCUpgradeWait).
-func autoUpgradeWebRTC(ni *NodeInstance) {
-	sub, err := ni.host.EventBus().Subscribe(new(event.EvtPeerIdentificationCompleted))
-	if err != nil {
-		logger.Errorf("[GO] ❌ Instance %d: Failed to subscribe to identification events for WebRTC auto-upgrade: %v", ni.instanceIndex, err)
-		return
-	}
-
-	go func() {
-		defer recoverGoroutine("autoUpgradeWebRTC")
-		defer sub.Close()
-		for {
-			select {
-			case <-ni.ctx.Done():
-				return
-			case evt, ok := <-sub.Out():
-				if !ok {
-					return
-				}
-				idEvt := evt.(event.EvtPeerIdentificationCompleted)
-				remotePeer := idEvt.Peer
-
-				if remotePeer == ni.host.ID() {
-					continue
-				}
-
-				supportsWebRTC := false
-				for _, proto := range idEvt.Protocols {
-					if string(proto) == UnaiverseWebRTCSignalProtocol {
-						supportsWebRTC = true
-						break
-					}
-				}
-
-				if !supportsWebRTC {
-					continue
-				}
-
-				// Check if we are ONLY connected via relay
-				conns := ni.host.Network().ConnsToPeer(remotePeer)
-				if len(conns) == 0 {
-					continue
-				}
-
-				onlyRelay := true
-				isDialerOnCircuit := false
-				for _, c := range conns {
-					if strings.Contains(c.RemoteMultiaddr().String(), "/p2p-circuit") {
-						if c.Stat().Direction == network.DirOutbound {
-							isDialerOnCircuit = true
-						}
-					} else {
-						onlyRelay = false
-						break
-					}
-				}
-
-				if !onlyRelay {
-					continue // We already have a direct connection
-				}
-
-				// Tie-breaker: only the node that initiated the original relayed connection
-				// takes responsibility for initiating the WebRTC fallback.
-				if !isDialerOnCircuit {
-					logger.Debugf("[GO] ⏳ Instance %d: Relayed connection to %s is Inbound. Waiting for them to initiate WebRTC fallback if needed.", ni.instanceIndex, remotePeer)
-					continue
-				}
-
-				// The agent is what the peer calls itself (see UnaiverseIdentifyAgent). It
-				// decides nothing here, the wait is the same for every kind of peer: it is
-				// in the log for whoever reads which paths could have come before the offer.
-				logger.Infof("[GO] ⏳ Instance %d: Peer %s (agent %q) is relayed. Waiting %v for a path that needs no offer...", ni.instanceIndex, remotePeer, idEvt.AgentVersion, WebRTCUpgradeWait)
-
-				// Fire the timeout and upgrade asynchronously so we don't block the event loop
-				go func(pid peer.ID, wait time.Duration) {
-					defer recoverGoroutine("autoUpgradeWebRTC.upgrade")
-					select {
-					case <-time.After(wait):
-					case <-ni.ctx.Done():
-						return
-					}
-
-					// Check connections again!
-					connsAfter := ni.host.Network().ConnsToPeer(pid)
-					stillOnlyRelay := true
-					for _, c := range connsAfter {
-						if !strings.Contains(c.RemoteMultiaddr().String(), "/p2p-circuit") {
-							stillOnlyRelay = false
-							break
-						}
-					}
-
-					if !stillOnlyRelay || len(connsAfter) == 0 {
-						logger.Debugf("[GO] ✅ Instance %d: %s has a direct connection (or is gone) after %v. No WebRTC offer needed.", ni.instanceIndex, pid, wait)
-						return
-					}
-
-					logger.Infof("[GO] ↪️ Instance %d: No direct connection to %s after %v. Offering a WebRTC DataChannel...", ni.instanceIndex, pid, wait)
-					err := initiateWebRTCConnection(ni, pid)
-					if errors.Is(err, errWebRTCOfferNotNeeded) {
-						logger.Infof("[GO] ✅ Instance %d: %v", ni.instanceIndex, err)
-					} else if err != nil {
-						logger.Errorf("[GO] ❌ Instance %d: The WebRTC offer to %s failed: %v", ni.instanceIndex, pid, err)
-					}
-				}(remotePeer, WebRTCUpgradeWait)
 			}
 		}
 	}()
@@ -703,6 +577,10 @@ func goGetNodeAddresses(
 		ni.addrMutex.RLock()
 		candidateAddrs = append(candidateAddrs, ni.localAddrs...)
 		candidateAddrs = append(candidateAddrs, ni.privateRelayAddrs...)
+		// These do not come from the host, whose address factory gives the others their /webrtc form.
+		if ni.webrtcTransport != nil {
+			candidateAddrs = append(candidateAddrs, libp2pwebrtc.CircuitAddrs(ni.privateRelayAddrs)...)
+		}
 		ni.addrMutex.RUnlock()
 	} else {
 		// --- Remote Peer Addresses ---
@@ -781,23 +659,6 @@ func (ni *NodeInstance) Close() error {
 
 	// Give goroutines time to react to context cancellation
 	time.Sleep(200 * time.Millisecond)
-
-	// --- Close WebRTC DataChannel Connections ---
-	ni.webrtcMutex.Lock()
-	if len(ni.webrtcConnections) > 0 {
-		logger.Debugf("[GO]   - Instance %d: Closing %d WebRTC connections...\n", ni.instanceIndex, len(ni.webrtcConnections))
-		for pid, conn := range ni.webrtcConnections {
-			logger.Debugf("[GO]     - Instance %d: Closing WebRTC connection to %s\n", ni.instanceIndex, pid)
-			if conn.dc != nil {
-				conn.dc.Close()
-			}
-			if conn.pc != nil {
-				conn.pc.Close()
-			}
-		}
-	}
-	ni.webrtcConnections = make(map[peer.ID]*WebRTCConn)
-	ni.webrtcMutex.Unlock()
 
 	// --- Close Persistent Outgoing Streams ---
 	ni.streamsMutex.Lock()

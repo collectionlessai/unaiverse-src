@@ -23,17 +23,11 @@ type sharedTransportValue struct {
 // sharedTransportConstants gives, for each entry of the table, the constant of unailib that must hold its value.
 func sharedTransportConstants() map[string]time.Duration {
 	return map[string]time.Duration{
-		"disconnection_grace":      DisconnectionGracePeriod,
-		"session_frame_send":       SessionSendTimeout,
-		"relay_reservation":        RelayReservationTimeout,
-		"webrtc_signaling":         WebRTCSignalingTimeout,
-		"webrtc_direct_stage":      WebRTCDirectStageTimeout,
-		"webrtc_stage_pause":       WebRTCStagePause,
-		"webrtc_gather_quiet":      WebRTCGatherQuiet,
-		"webrtc_direct_gather_max": WebRTCDirectGatherMax,
-		"webrtc_turn_gather_max":   WebRTCTURNGatherMax,
-		"webrtc_freshness":         WebRTCFreshnessWindow,
-		"webrtc_reassembly":        WebRTCReassemblyTimeout,
+		"disconnection_grace":   DisconnectionGracePeriod,
+		"session_frame_send":    SessionSendTimeout,
+		"relay_reservation":     RelayReservationTimeout,
+		"webrtc_direct_stage":   WebRTCDirectStageTimeout,
+		"webrtc_opposite_offer": WebRTCOppositeOfferWait,
 	}
 }
 

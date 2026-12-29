@@ -32,6 +32,13 @@ func newSlotWorld(t *testing.T) host.Host {
 	return world
 }
 
+func isFriendly(ni *NodeInstance, pid peer.ID) (ExtendedPeerInfo, bool) {
+	ni.peersMutex.RLock()
+	defer ni.peersMutex.RUnlock()
+	info, ok := ni.friendlyPeers[pid]
+	return info, ok
+}
+
 // newSlotMember returns an instance with the connection notifiers of a node.
 func newSlotMember(t *testing.T) *NodeInstance {
 	t.Helper()
@@ -40,7 +47,6 @@ func newSlotMember(t *testing.T) *NodeInstance {
 	ni := newSendingInstance(t)
 	ni.ctx = ctx
 	ni.disconnectionTimers = make(map[peer.ID]context.CancelFunc)
-	ni.webrtcConnections = make(map[peer.ID]*WebRTCConn)
 	ni.persistentChatStreams = make(map[peer.ID]*persistentStream)
 	setupNotifiers(ni)
 	return ni
