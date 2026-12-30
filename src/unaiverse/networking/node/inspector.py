@@ -114,12 +114,13 @@ class Inspector:
         inspector_events.stop()
         log.misc("Inspector disconnected")
 
-    async def handle_command(self, cmd: str, arg: str | None, cmd_id: str | None = None) -> None:
+    async def handle_command(self, cmd: str, arg: str | dict | None, cmd_id: str | None = None) -> None:
         """Handles commands received from an inspector node and keeps the answer for the next status. (async)
 
         Args:
             cmd: The command string.
-            arg: The argument for the command, or None if no argument is provided.
+            arg: The argument for the command, or None if no argument is provided. "ask_to_join_world" takes the name of
+                the world, or {'world': name, 'options': {...}} with the options of the join (as role_preference).
             cmd_id: The id that the inspector gave to the command, which comes back in the answer (None from an
                 inspector that sends no id).
         """
@@ -127,15 +128,24 @@ class Inspector:
         log.misc(f"Handling inspector message {cmd}, with arg {arg}")
         error = None
 
+        join_options = {}
+        if cmd == "ask_to_join_world" and isinstance(arg, dict):
+            join_options = arg.get('options', {})
+            arg = arg.get('world')
+
         if arg is not None and not isinstance(arg, str):
             error = "Expecting a string argument from the inspector!"
+        elif not isinstance(join_options, dict):
+            error = "Expecting the options of the join as a dictionary!"
         else:
             if cmd == "ask_to_join_world":
                 log.user(f"Inspector asked to join world: {arg}")
                 if arg is None:
                     error = "Missing inspector arguments!"
-                elif await node.ask_to_join_world(node_name=arg) is None:
-                    error = f"Could not ask to join the world {arg}"
+                else:
+                    join_options['node_name'] = arg
+                    if await node.ask_to_join_world(**join_options) is None:
+                        error = f"Could not ask to join the world {arg}"
             elif cmd == "ask_to_get_in_touch":
                 log.user(f"Inspector asked to get in touch with an agent: {arg}")
                 if await node.ask_to_get_in_touch(node_name=arg, public=True) is None:

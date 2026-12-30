@@ -252,6 +252,34 @@ def test_the_inspector_does_not_move_a_buffered_stream(harness_clock):
     asyncio.run(_scenario())
 
 
+def test_the_owner_sends_the_options_of_a_join(harness_clock):
+    """The options go to the world with the offer of the agent, as the ones of run(join_world=...)."""
+    async def _scenario():
+        node, agent, sent = _inspected_agent()
+        joins = []
+
+        async def _join(**options):
+            joins.append(options)
+            return "W-pub"
+        node.ask_to_join_world = _join
+
+        arg = {"world": "gnekt/Company", "options": {"role_preference": "team_member"}}
+        await node.inspector.handle_command("ask_to_join_world", arg, "c1")
+        await node.inspector.handle_command("ask_to_join_world", {"world": "gnekt/Company"}, "c2")
+        await node.inspector.handle_command("ask_to_join_world", "gnekt/Company", "c3")
+        assert joins == [{"node_name": "gnekt/Company", "role_preference": "team_member"},
+                         {"node_name": "gnekt/Company"}, {"node_name": "gnekt/Company"}]
+        assert [ack["ok"] for ack in node.inspector.acks] == [True, True, True]
+
+        # A wrong argument is refused and asks nothing
+        for arg in ({"options": {}}, {"world": 3}, {"world": "gnekt/Company", "options": "team_member"}):
+            await node.inspector.handle_command("ask_to_join_world", arg, "c4")
+            assert node.inspector.acks[-1]["ok"] is False
+        assert len(joins) == 3
+
+    asyncio.run(_scenario())
+
+
 def test_commands_are_answered_in_the_next_status(harness_clock):
     async def _scenario():
         node, agent, sent = _inspected_agent()
