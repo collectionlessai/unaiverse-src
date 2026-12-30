@@ -505,3 +505,30 @@ def test_the_errors_of_a_request_are_not_counted_on_the_one_of_another_peer(harn
         events.add_action("action_end", machine, send, outcome="failed")
     rows = [e.get("requester", e.get("reason")) for e in events.entries if e["kind"].startswith("action_")]
     assert rows == ["anna", "HTTP 500", "bob", None, "bob", "HTTP 500"]
+
+
+def test_an_error_of_the_network_stays_while_an_action_fails_again(harness_clock):
+    """The network runs in a task of its own: only the error lines of the action are left out."""
+    from types import SimpleNamespace
+    machine = SimpleNamespace(agent=SimpleNamespace())
+    send = SimpleNamespace(id=3, name="send")
+    events = InspectorEvents()
+    events.start()
+
+    async def _network():
+        events.on_log_record("ERROR", {"msg": "a write to a peer failed"})
+
+    async def _tick():
+        network = asyncio.create_task(_network())
+        events.add_action("action_start", machine, send, state="ready", to="next", requester="system")
+        events.on_log_record("ERROR", {"msg": "the action failed"})
+        await network  # The network task runs here, in the middle of the action
+        events.note_failure("HTTP 500")
+        events.add_action("action_end", machine, send, outcome="failed")
+
+    for _ in range(3):
+        asyncio.run(_tick())
+    messages = [e["msg"] for e in events.entries if e["kind"] == "log"]
+    assert messages.count("a write to a peer failed") == 3
+    assert messages.count("the action failed") == 1
+    assert [e["count"] for e in events.entries if e["kind"] == "action_end"] == [3]

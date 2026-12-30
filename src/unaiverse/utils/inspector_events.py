@@ -16,6 +16,7 @@ import threading
 from typing import Any
 from collections import deque
 from unaiverse.clock import clock
+from contextvars import ContextVar
 from unaiverse.utils.logger import log, Ch, ALWAYS_ON_CHANNELS
 
 
@@ -51,6 +52,10 @@ class InspectorEvents:
 
     # The short reason of interaction_end for the completion reasons that are a failure (the others keep their value)
     INTERACTION_REASONS = {"retry_timeout": "timeout", "rejected": "refused", "disconnected": "peer_gone"}
+
+    # Whether an action is running in the current asyncio task. The network of the node runs in other tasks, where this
+    # stays False: its errors are told apart from the ones of the action
+    in_action = ContextVar("in_action", default=False)
 
     def __init__(self) -> None:
         """Creates an empty timeline that does not record."""
@@ -221,6 +226,7 @@ class InspectorEvents:
 
         # A new attempt: a cause noted for the previous one does not belong to it
         self.failure_reason = None
+        InspectorEvents.in_action.set(True)
         action = (machine_name, fields['action'])
         if any(key[:2] == action and self.failure_starts[key] == fields for key in self.failures):
             self.held_starts[machine_name] = fields
@@ -241,6 +247,7 @@ class InspectorEvents:
         if fields['outcome'] == "failed" and self.failure_reason is not None:
             fields['reason'] = self.failure_reason
         self.failure_reason = None
+        InspectorEvents.in_action.set(False)
         key = (machine_name, fields['action'], 'reason' in fields)
         held = self.held_starts.pop(machine_name, None)
         same_run = held is not None and key in self.failures and self.failure_starts[key] == held
@@ -316,7 +323,7 @@ class InspectorEvents:
             with self.lock:
                 if self.recording:
                     fields = {'t': clock.get_time(), 'ch': channel, 'msg': str(record['msg'])}
-                    if self.held_starts:
+                    if self.held_starts and InspectorEvents.in_action.get():
                         self.held_errors.append(fields)
                     else:
                         self.append("log", fields)
