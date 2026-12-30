@@ -205,7 +205,7 @@ def test_world_join_full_handoff():
 
 
 # PRIVATE_JOIN was removed: the grant expiry is no longer re-checked at
-# redemption (there is no redemption round-trip). The joiner still rejects an
-# expired WORLD_GRANT on its public Session — see test_session_fsm
-# test_initiator_rejects_expired_world_grant. The former
+# redemption (there is no redemption round-trip). The joiner does not check it
+# either, since the two clocks may differ — see test_session_fsm
+# test_initiator_takes_a_grant_that_its_clock_calls_expired. The former
 # test_private_join_with_expired_grant_is_rejected was dropped with that path.
