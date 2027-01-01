@@ -36,6 +36,7 @@ authors = [
     { name = "Tommaso Guidi", email = "tommaso.guidi.1998@gmail.com" }
 ]
 maintainers = [
+    { name = "UNaIVERSE SRL" },
     { name = "Stefano Melacci", email = "stefano.melacci@unisi.it" },
     { name = "Christian Di Maio", email = "christian.dimaio@phd.unipi.it" },
     { name = "Tommaso Guidi", email = "tommaso.guidi.1998@gmail.com" }
