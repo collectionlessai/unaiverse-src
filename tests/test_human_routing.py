@@ -265,19 +265,19 @@ def test_prepare_empty_interaction_stdin_streams_keeps_the_default_binding():
 
 # WRITE side: Agent.__rebind_stdin_if_human
 
-def test_rebind_not_human_short_circuits_true():
-    """Non-human self early-returns True without touching the cache."""
+def test_rebind_not_human_does_nothing():
+    """Non-human self returns at once without touching the cache."""
     stub = NonHumanRebindStub(in_world=True)
     inter = FakeInteraction()
-    assert _rebind(stub, inter) is True
+    _rebind(stub, inter)
     assert stub.proc_human_peer_id_to_interaction == {}
     assert stub.binding_calls == 0
 
 
-def test_rebind_none_interaction_short_circuits_true():
-    """A None interaction early-returns True (nothing stored, no binding reset)."""
+def test_rebind_none_interaction_does_nothing():
+    """A None interaction returns at once (nothing stored, no binding reset)."""
     stub = RebindStub(in_world=True)
-    assert _rebind(stub, None) is True
+    _rebind(stub, None)
     assert stub.proc_human_peer_id_to_interaction == {}
     assert stub.binding_calls == 0
 
@@ -288,7 +288,7 @@ def test_rebind_lone_wolf_stores_under_requester():
     stub = RebindStub(in_world=False)
     inter = FakeInteraction(requester=BROADCASTER, uuid="int-1", is_system=False)
 
-    assert _rebind(stub, inter) is True
+    _rebind(stub, inter)
     assert stub.proc_human_peer_id_to_interaction == {BROADCASTER: inter}
     assert WORLD_NODE not in stub.proc_human_peer_id_to_interaction
     assert stub.binding_calls == 1
@@ -301,7 +301,7 @@ def test_rebind_world_stores_under_world_node():
     stub = RebindStub(in_world=True)
     inter = FakeInteraction(requester=BROADCASTER, uuid="int-1", is_system=False)
 
-    assert _rebind(stub, inter) is True
+    _rebind(stub, inter)
     assert WORLD_NODE in stub.proc_human_peer_id_to_interaction
     assert stub.proc_human_peer_id_to_interaction[WORLD_NODE] is inter
     assert BROADCASTER not in stub.proc_human_peer_id_to_interaction
@@ -315,22 +315,9 @@ def test_rebind_world_last_requester_wins_the_slot():
     first = FakeInteraction(requester=BROADCASTER, uuid="int-1", is_system=False)
     second = FakeInteraction(requester="OTHER_REQUESTER", uuid="int-2", is_system=False)
 
-    assert _rebind(stub, first) is True
-    assert _rebind(stub, second) is True
+    _rebind(stub, first)
+    _rebind(stub, second)
     assert stub.proc_human_peer_id_to_interaction == {WORLD_NODE: second}
-
-
-def test_rebind_system_blocked_when_partner_already_stored():
-    """A system interaction is blocked (returns False) when a PARTNER_WILDCARD
-    partner is already present in the cache (the dashed-interaction guard)."""
-    stub = RebindStub(in_world=True, wildcards={Custom.PARTNER_WILDCARD: BROADCASTER})
-    stub.proc_human_peer_id_to_interaction[BROADCASTER] = FakeInteraction(uuid="prev")
-    sys_inter = FakeInteraction(requester=Custom.SYSTEM_INTERACTION_LABEL,
-                                uuid="sys", is_system=True)
-
-    assert _rebind(stub, sys_inter) is False
-    # Blocked before any store / binding reset.
-    assert stub.binding_calls == 0
 
 
 def test_rebind_system_not_stored_when_no_partner():
@@ -340,6 +327,6 @@ def test_rebind_system_not_stored_when_no_partner():
     sys_inter = FakeInteraction(requester=Custom.SYSTEM_INTERACTION_LABEL,
                                 uuid="sys", is_system=True)
 
-    assert _rebind(stub, sys_inter) is True
+    _rebind(stub, sys_inter)
     assert stub.proc_human_peer_id_to_interaction == {}
     assert stub.binding_calls == 1

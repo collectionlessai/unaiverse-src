@@ -31,6 +31,8 @@ import asyncio
 import pytest
 
 from unaiverse.clock import clock
+from unaiverse.custom import Custom
+from unaiverse.modules.utils import HumanModule
 from unaiverse.interaction import InteractionStatus
 
 from inproc_harness import (
@@ -298,3 +300,54 @@ def test_unknown_sender_interaction_is_dropped(harness_clock):
     assert after == before
     assert sent.uuid not in agent_b.im.received
     assert agent_b.im.get_interaction(sent.uuid, consider_completed_too=True) is None
+
+
+# Test 5: two persons who write to each other at the same moment
+
+def _person_writes(agent, peer_id: str, text: str) -> None:
+    """What the node does when a person presses send (the keyboard of node.py, the command of the page)."""
+    agent.behav_lone_wolf.update_wildcard(Custom.PARTNER_WILDCARD, peer_id)
+    agent.behav_lone_wolf.apply_wildcards()
+    uuid, tag = agent.prepare_stdin_if_human(public=True, peer_id=peer_id)
+    agent.stdin.set([text], uuid=uuid, data_tag=tag, force=True)
+
+
+def test_what_a_person_wrote_leaves_also_if_a_message_of_the_other_came_first(harness_clock):
+    """A and B are persons, and the message of B reaches A just after A wrote. What A wrote must leave at once: it used to
+    wait until A wrote again, and then it arrived after the newer message."""
+    sb = InProcSwitchboard()
+    conn_a = InProcNodeConn("node-A", "A-pub", "A-world", sb)
+    conn_b = InProcNodeConn("node-B", "B-pub", "B-world", sb)
+    node_a, agent_a = build_real_agent_node("A-pub", proc=HumanModule(), proc_inputs=["text"], proc_outputs=["text"],
+                                            conn=conn_a, node_id="node-A", world_peer_id="A-world")
+    node_b, agent_b = build_real_agent_node("B-pub", proc=HumanModule(), proc_inputs=["text"], proc_outputs=["text"],
+                                            conn=conn_b, node_id="node-B", world_peer_id="B-world")
+    got = []
+
+    async def _run():
+        await _public_link(conn_a, agent_a, "B-pub", "node-B", agent_b.node_profile)
+        await _public_link(conn_b, agent_b, "A-pub", "node-A", agent_a.node_profile)
+        for agent in (agent_a, agent_b):
+            agent.behav.enable(False)
+            agent.node_profile.get_static_profile()["node_type"] = agent.HUMAN
+
+        # B keeps what it gets, in order
+        get_stream_sample = agent_b.get_stream_sample
+
+        def _keep(net_hash, sample_dict):
+            got.extend(sample["data"] for sample in sample_dict.values())
+            return get_stream_sample(net_hash=net_hash, sample_dict=sample_dict)
+
+        agent_b.get_stream_sample = _keep
+
+        # The message of B is on its way: the request leaves in the first tick, its text in the second one
+        _person_writes(agent_b, "A-pub", "hello from B")
+        await tick(node_b)
+        await tick(node_b)
+        _person_writes(agent_a, "B-pub", "first")
+        for _ in range(10):
+            await tick(node_a)
+            await tick(node_b)
+
+    asyncio.run(_run())
+    assert got == ["first"]

@@ -501,9 +501,8 @@ class Agent(AgentBasics):
         else:
             uuid = Custom.SYSTEM_INTERACTION_UUID
 
-        # Possibly re-binding stdin to cope with human processor (it might also let the action fail, if needed)
-        if not self.__rebind_stdin_if_human(interaction):
-            return False
+        # Possibly re-binding stdin to cope with human processor
+        self.__rebind_stdin_if_human(interaction)
 
         # Getting input data from the input stream
         input_data = self.stdin.get(uuid=uuid, requested_by="process")  # Use kwargs
@@ -1924,23 +1923,22 @@ class Agent(AgentBasics):
                 net_hashes_copy.append(self.user_stream_hash_to_net_hash(net_hashes[i]))
         return net_hashes_copy
 
-    def __rebind_stdin_if_human(self, interaction: Interaction | None) -> bool:
+    def __rebind_stdin_if_human(self, interaction: Interaction | None) -> None:
         """Prepares the stdin of a human agent for the interaction that triggered processing.
 
-        It clears the stored requests of completed interactions, blocks a system interaction while a request of the
-        partner is pending, stores a non-system interaction as the pending request of its peer (the world, when in a
-        world), and forces the default stdin binding.
+        It clears the stored requests of completed interactions, stores a non-system interaction as the pending request
+        of its peer (the world, when in a world), and forces the default stdin binding.
+
+        A system interaction runs also while a request of the partner is pending: what the person wrote before that
+        request came waits in the stdin of the system interaction, and no other interaction would ever take it.
 
         Args:
             interaction: The interaction that triggered processing, or None.
-
-        Returns:
-            False when the system interaction must be blocked, True otherwise (always True for non-humans).
         """
 
-        # If not human or no interaction provided, return the original UUID
+        # If not human or no interaction provided, stop here
         if not self.is_human() or interaction is None:
-            return True
+            return
 
         # First of clear, clearing residuals of interactions that were completed in the past
         to_remove = []
@@ -1960,21 +1958,6 @@ class Agent(AgentBasics):
         for _peer_id in to_remove:
             del self.proc_human_peer_id_to_interaction[_peer_id]
 
-        # Then, we detect who is the current partner of the interaction, if and only if there exist a "partner"-like
-        # wildcard. This is important to detect system interactions triggering 'process', that will then be used to
-        # send a 'process' request to the partner.
-        wildcards = self.behav.get_wildcards() if in_world else self.behav_lone_wolf.get_wildcards()
-        system_interaction_will_be_for = None
-        if Custom.PARTNER_WILDCARD in wildcards:
-            system_interaction_will_be_for = wildcards[Custom.PARTNER_WILDCARD]
-
-        # If a dashed interaction exists, the system interaction must be blocked
-        # Whenever we get a system interaction, if we already have stored non-system ones, we kill the action
-        if interaction.is_system():
-            if (system_interaction_will_be_for is not None and
-                    system_interaction_will_be_for in self.proc_human_peer_id_to_interaction):
-                return False
-
         # Whenever we get a non-system interaction for a human, we store it in its own dictionary
         if not interaction.is_system():
 
@@ -1985,7 +1968,6 @@ class Agent(AgentBasics):
 
         # Forcing default stdin binding (discarding the interaction-provided ones)
         self.set_default_stdin_binding()
-        return True
 
     def __rebind_stdin_if_human_finalizer(self, interaction: Interaction | None) -> None:
         """Clears the pending request of a human agent once processing ended, and the stdin residuals.
