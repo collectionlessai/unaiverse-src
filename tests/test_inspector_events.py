@@ -339,6 +339,85 @@ def test_a_different_cause_starts_a_new_run_of_failures(harness_clock):
         ("action_start", None, None), ("action_end", "timeout", 2)]
 
 
+def test_a_run_of_failures_with_ever_new_causes_stays_short(harness_clock):
+    """An error whose text changes at every attempt (a request id in it) does not push the older entries out."""
+    from types import SimpleNamespace
+    machine = SimpleNamespace(agent=SimpleNamespace())
+    send = SimpleNamespace(id=3, name="send")
+    events = InspectorEvents()
+    events.start()
+
+    events.add("msg_in", peer="B-pub")
+    for i in range(550):
+        _attempt(events, machine, send, reason=f"HTTP 500, request {i}")
+    ends = [e for e in events.entries if e["kind"] == "action_end"]
+    assert events.entries[0]["kind"] == "msg_in" and events.dropped == 0
+    assert len(ends) == InspectorEvents.MAX_CAUSES
+    assert [e.get("count", 1) for e in ends] == [1, 1, 1, 1, 546]
+    assert ends[-1]["reason"] == "HTTP 500, request 549"
+
+    # A failure without a cause has its own entry and leaves the count of the errors as it is
+    _attempt(events, machine, send)
+    assert "reason" not in events.entries[-1] and "count" not in events.entries[-1]
+    assert ends[-1]["count"] == 546 and ends[-1]["reason"] == "HTTP 500, request 549"
+
+    # Something else ends the run: the next causes have their rows again
+    events.add("log", ch="USER", msg="next")
+    _attempt(events, machine, send, reason="timeout")
+    assert events.entries[-1]["reason"] == "timeout" and "count" not in events.entries[-1]
+
+
+def test_the_idle_attempts_of_an_action_do_not_hide_its_errors(harness_clock):
+    """The web app hides the failures without a cause: the errors between them keep their own count."""
+    from types import SimpleNamespace
+    machine = SimpleNamespace(agent=SimpleNamespace())
+    send = SimpleNamespace(id=3, name="send")
+    events = InspectorEvents()
+    events.start()
+
+    for i in range(300):
+        _attempt(events, machine, send, reason="HTTP 500" if i % 10 == 9 else None)
+    ends = [e for e in events.entries if e["kind"] == "action_end"]
+    assert [(e.get("reason"), e["count"]) for e in ends] == [(None, 270), ("HTTP 500", 30)]
+
+
+def test_an_action_that_raises_makes_one_row_although_it_writes_its_error_at_every_attempt(harness_clock, monkeypatch):
+    """With the logger on, as in a running node: the error lines of a real @action do not end the run."""
+    from types import SimpleNamespace
+    from unaiverse.agent import action
+    monkeypatch.delitem(vars(log), "error", raising=False)  # Another test may have left its own there
+    monkeypatch.setattr(log, "_Logger__instance", _Logger(name="test", log_dir="/tmp", active=set(), screen=set(),
+                                                         no_color=True, file_enabled=False))
+    machine = SimpleNamespace(agent=SimpleNamespace())
+    call = SimpleNamespace(id=3, name="call")
+    broken = True
+
+    @action
+    async def _call(self):
+        if broken:
+            raise RuntimeError("HTTP 500")
+        log.error("a warning of an attempt that worked")
+        return True
+
+    async def _tick():
+        inspector_events.add_action("action_start", machine, call, state="ready", to="asked", requester="system")
+        done = await _call(None)
+        inspector_events.add_action("action_end", machine, call, outcome="done" if done else "failed")
+        harness_clock.next_cycle()
+
+    inspector_events.start()
+    for _ in range(4):
+        asyncio.run(_tick())
+    assert [(e["kind"], e.get("count")) for e in inspector_events.entries] == [
+        ("action_start", None), ("log", None), ("log", None), ("action_end", 4)]
+
+    # The error lines of an attempt that did not fail again stay
+    broken = False
+    asyncio.run(_tick())
+    assert [e["kind"] for e in list(inspector_events.entries)[4:]] == ["action_start", "log", "action_end"]
+    assert inspector_events.entries[5]["msg"] == "a warning of an attempt that worked"
+
+
 def test_the_end_of_an_interaction_says_why_in_short(harness_clock):
     from types import SimpleNamespace
     from unaiverse.interaction import CompletionReason
@@ -409,3 +488,47 @@ def test_log_lines_from_another_thread_keep_ids_unique_while_statuses_take_them(
     ids = [e["id"] for e in taken]
     assert len(ids) > 0 and len(ids) == len(set(ids))
     assert len(ids) + events.dropped <= 2000
+
+
+def test_the_errors_of_a_request_are_not_counted_on_the_one_of_another_peer(harness_clock):
+    """Also when an idle attempt for the second peer comes before its first error."""
+    from types import SimpleNamespace
+    machine = SimpleNamespace(agent=SimpleNamespace())
+    send = SimpleNamespace(id=3, name="send")
+    events = InspectorEvents()
+    events.start()
+
+    for peer, reason in (("anna", "HTTP 500"), ("bob", None), ("bob", "HTTP 500")):
+        events.add_action("action_start", machine, send, state="ready", to="next", requester=peer)
+        if reason is not None:
+            events.note_failure(reason)
+        events.add_action("action_end", machine, send, outcome="failed")
+    rows = [e.get("requester", e.get("reason")) for e in events.entries if e["kind"].startswith("action_")]
+    assert rows == ["anna", "HTTP 500", "bob", None, "bob", "HTTP 500"]
+
+
+def test_an_error_of_the_network_stays_while_an_action_fails_again(harness_clock):
+    """The network runs in a task of its own: only the error lines of the action are left out."""
+    from types import SimpleNamespace
+    machine = SimpleNamespace(agent=SimpleNamespace())
+    send = SimpleNamespace(id=3, name="send")
+    events = InspectorEvents()
+    events.start()
+
+    async def _network():
+        events.on_log_record("ERROR", {"msg": "a write to a peer failed"})
+
+    async def _tick():
+        network = asyncio.create_task(_network())
+        events.add_action("action_start", machine, send, state="ready", to="next", requester="system")
+        events.on_log_record("ERROR", {"msg": "the action failed"})
+        await network  # The network task runs here, in the middle of the action
+        events.note_failure("HTTP 500")
+        events.add_action("action_end", machine, send, outcome="failed")
+
+    for _ in range(3):
+        asyncio.run(_tick())
+    messages = [e["msg"] for e in events.entries if e["kind"] == "log"]
+    assert messages.count("a write to a peer failed") == 3
+    assert messages.count("the action failed") == 1
+    assert [e["count"] for e in events.entries if e["kind"] == "action_end"] == [3]
