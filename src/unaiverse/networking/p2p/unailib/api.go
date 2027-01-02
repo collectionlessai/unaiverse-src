@@ -650,7 +650,12 @@ func CreateNode(
 		probesDown := make(chan struct{})
 		go connectProbePeers(ni, probesDown)
 
-		timeoutCtx, timeoutCancel := context.WithTimeout(ni.ctx, PeerConnectionTimeout)
+		// A world tells the others whether it is a relay once, when it starts: it waits for the answer
+		wait := ReachabilityWait
+		if cfg.Relay.EnableService {
+			wait = PeerConnectionTimeout
+		}
+		timeoutCtx, timeoutCancel := context.WithTimeout(ni.ctx, wait)
 		defer timeoutCancel()
 		logger.Debugf("[GO] ⏳ Instance %d: Waiting for reachability update.", instanceIndex)
 
@@ -672,7 +677,7 @@ func CreateNode(
 				break WAIT_LOOP
 
 			case <-timeoutCtx.Done():
-				logger.Warnf("[GO] ⚠️ Instance %d: Timeout. Proceeding with best effort. (Public: %t)", instanceIndex, isPublic)
+				logger.Infof("[GO] ⏳ Instance %d: No reachability verdict yet. Proceeding as private.", instanceIndex)
 				break WAIT_LOOP
 
 			// 4. Node Shutdown
