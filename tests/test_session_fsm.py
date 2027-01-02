@@ -2349,10 +2349,9 @@ def test_world_grant_is_checked_against_the_token(alice_conn, alice_peer_id, bob
     assert established[0].data["world_grant"]["world_code_hash_claim"] == "aa" * 32
 
 
-def test_initiator_rejects_expired_world_grant(alice_conn, alice_peer_id, bob_peer_id):
-    """The world joiner re-checks the grant expiry when the WORLD_GRANT lands on its
-    public Session: a stale grant fails the handshake (the only expiry check is here,
-    since the PRIVATE_JOIN redemption round-trip is gone)."""
+def test_initiator_takes_a_grant_that_its_clock_calls_expired(alice_conn, alice_peer_id, bob_peer_id):
+    """The expiry in the grant is the time of the world host: a joiner whose clock is ahead must enter all the same.
+    Who comes too late is dropped by the host, with its own timer (the sweep of the pre-admissions)."""
     alice_conn.connect_returns = (bob_peer_id, False)
     sess = Session(
         peer_id=bob_peer_id, role=SessionRole.INITIATOR, p2p=alice_conn,
@@ -2368,14 +2367,14 @@ def test_initiator_rejects_expired_world_grant(alice_conn, alice_peer_id, bob_pe
         "accepted": True, "profile_b": b"{}", "reason_code": OK, "session_id": sess.session_id,
     })))
     assert sess.state == SessionState.AWAITING_WORLD_GRANT
-    expired = SessMsg(SessMsg.KIND_WORLD_GRANT, {
-        "grant_id": b"\x05" * 32, "expiry_unix_ms": 1,  # long past
+    grant = SessMsg(SessMsg.KIND_WORLD_GRANT, {
+        "grant_id": b"\x05" * 32, "expiry_unix_ms": 1,  # Long past, for the clock of the joiner
         "world_profile": json.dumps({"dynamic": {"private_peer_id": "12D3WorldPriv"}}).encode(),
         "role": 3, "code_bundle": b"", "initial_stats": b"", "rendezvous_tag": 0,
     })
-    events = _run(sess.process_inbound(SESSION_WORLD_PROTOCOL, expired))
-    assert len(events) == 1 and events[0].type == SessionEventType.FAILED
-    assert "world_grant_expired" in events[0].data["reason"]
+    events = _run(sess.process_inbound(SESSION_WORLD_PROTOCOL, grant))
+    assert [event.type for event in events] == [SessionEventType.ESTABLISHED]
+    assert sess.state == SessionState.ESTABLISHED
 
 
 # In-session token refresh (TOKEN_UPDATE) + expiry

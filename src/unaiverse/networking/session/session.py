@@ -1514,9 +1514,6 @@ class Session:
         grant_id = grant.get("grant_id") or b""
         if not grant_id:
             return [self._fail("world_grant_missing_id")]
-        expiry = int(grant.get("expiry_unix_ms", 0))
-        if expiry < int(time.time() * 1000):
-            return [self._fail("world_grant_expired")]
 
         # The grant brings the profile of the world again: the node-id must be the attested one here too
         try:
@@ -1529,7 +1526,10 @@ class Session:
         # token-authenticated, so the joiner trusts the grant without verifying a
         # host signature; the world Session re-verifies tokens on its own handshake.
         self.grant_id = bytes(grant_id)
-        self.grant_expiry_unix_ms = expiry
+
+        # Not checked here: it is the time of the host, and the clock of this computer may be another one. The host
+        # itself drops who comes too late (see sweep_world_preadmissions).
+        self.grant_expiry_unix_ms = int(grant.get("expiry_unix_ms", 0))
 
         # No WORLD_GRANT_ACK is sent: nothing ever consumed it (the host parks in
         # AWAITING_HANDOFF waiting the joiner's GOAWAY, and a stray ack would just hit
