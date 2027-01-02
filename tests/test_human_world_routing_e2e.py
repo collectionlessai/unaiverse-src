@@ -56,6 +56,7 @@ def _build_world_and_sender():
     # piggyback/inspector unpack at node.py:1774 reads it). A real World host with
     # role discovery via assign_role is unnecessary for the purge side-effects.
     node_w = Node.__new__(Node)
+    node_w.interactive = None
     node_w.node_id = "node-W"
     node_w.node_type = Node.WORLD
     node_w.conn = conn_w

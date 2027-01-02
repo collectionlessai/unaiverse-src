@@ -487,7 +487,7 @@ def build_agent_node_shell(node_peer_id: str, node_id: str = "shell-node",
     node.reconnected = set()
     node.joining_world_info = None
     node.memory_finder = None
-    node._interact_mode_opts = None
+    node.interactive = None
     # Rejoin state (Node.__init__ sets these; the shell bypasses __init__). Off by default so
     # a world-link terminal event does not arm a rejoin unless a test opts in.
     node.keep_rejoining = False
