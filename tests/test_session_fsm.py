@@ -1608,6 +1608,31 @@ def test_addresses_are_looked_up_after_a_failed_dial_and_the_new_ones_dialled_at
     assert alice_conn.connect_calls[-1] == [_MOVED + bob_peer_id]
 
 
+def test_addresses_are_looked_up_also_when_the_first_connection_fails(alice_conn, alice_peer_id, bob_peer_id):
+    """The peer just restarted and had not posted its new addresses yet when this Session started: after the dial that
+    fails, the lookup brings them and the next dial leaves at once with them. It used to retry the old ones only."""
+    async def _lookup(node_id):
+        return [_MOVED + bob_peer_id]
+    sess = Session(
+        peer_id=bob_peer_id, role=SessionRole.INITIATOR, p2p=alice_conn,
+        p2p_name=NodeConn.P2P_PUBLIC, local_peer_id=alice_peer_id,
+        local_node_id="local-node", local_profile_factory=lambda peer_id: {},
+        addresses=[_BOB_ADDR + bob_peer_id], remote_node_id_hint="node-b", address_lookup=_lookup,
+    )
+    alice_conn.connect_returns = (None, False)
+
+    async def _runner():
+        now = time.monotonic()
+        sess.start()                                 # the first dial, with the old addresses
+        await _fail_the_dial_in_flight(sess, now)
+        sess._next_dial_at = now + 5                 # a backoff longer than the lookup
+        await sess.tick_dial(now + 0.1)              # the lookup starts...
+        await _reap_lookup(sess, now + 0.2)          # ...and its answer is taken
+        await asyncio.sleep(0)
+    asyncio.run(_runner())
+    assert alice_conn.connect_calls == [[_BOB_ADDR + bob_peer_id], [_MOVED + bob_peer_id]]
+
+
 @pytest.mark.parametrize("failure", ["resume_send_failed", "resume_not_answered"])
 def test_a_resume_that_failed_also_asks_for_addresses(alice_conn, alice_peer_id, bob_peer_id, failure):
     """A RESUME whose send failed, as in the first seconds of a change of network, and a

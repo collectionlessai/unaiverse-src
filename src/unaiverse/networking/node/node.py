@@ -988,8 +988,8 @@ class Node:
                     payload["node_name"] = node_name
                 if node_id is not None:
                     payload["node_id"] = node_id
-                addresses = (await asyncio.to_thread(self.__root, api="/account/node/get/addresses",
-                                                     payload=payload))["addresses"]
+                found = await asyncio.to_thread(self.__root, api="/account/node/get/addresses", payload=payload)
+                addresses, node_id = found["addresses"], found.get("node_id")
             except Exception as e:
                 log.error(f"Error while retrieving addresses of node named {node_name} [{e}]")
                 return None
@@ -1034,7 +1034,7 @@ class Node:
         # main polling loop while we await ESTABLISHED.
         log.misc("Connecting to another agent/world (Session-owned dial + handshake)...")
         ok = await self.connect_via_session(peer_id=peer_id, addresses=addresses, p2p_name=p2p_name,
-                                            is_world_join=is_world_join,
+                                            is_world_join=is_world_join, remote_node_id_hint=node_id,
                                             reject_relay=not self.talk_to_relay_based_nodes)
         if not ok:
 

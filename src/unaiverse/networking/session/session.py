@@ -93,7 +93,7 @@ _MAX_HELLO_REPEATS = 2
 # _MAX_HELLO_REPEATS times, so a legitimate one repeats it 7 times at most.
 _MAX_REPEATED_HELLOS_ANSWERED = 7
 
-# How often a reconnecting initiator asks the layer above for fresh addresses of its peer.
+# How often an initiator that does not get through asks the layer above for fresh addresses of its peer.
 # A peer that moved posts its new addresses with its profile within 10 s
 # (SEND_DYNAMIC_PROFILE_EVERY), so the second lookup finds them if the first did not.
 _ADDRESS_LOOKUP_INTERVAL_S = 15.0
@@ -449,7 +449,7 @@ class Session:
                     self._next_redial_at = now
                     log.session(f"{self!r} RESUME send failed, re-dialling", sub=self._sub)
 
-        if self.state == SessionState.RECONNECTING:
+        if self.state in (SessionState.CONNECTING, SessionState.RECONNECTING):
             self._tick_address_lookup(now)
 
         # (a) Reap a completed dial.
@@ -817,10 +817,11 @@ class Session:
             return None, False
 
     def _tick_address_lookup(self, now: float) -> None:
-        """Takes the addresses a finished lookup brought and starts a new lookup when due, while RECONNECTING.
+        """Takes the addresses a finished lookup brought and starts a new lookup when due.
 
         A lookup starts when an attempt failed since the last one, at most once every _ADDRESS_LOOKUP_INTERVAL_S. The
-        peer may have moved, and the addresses this Session started with are all it dials. The lookup is a task, as the
+        peer may have moved, or just restarted and not yet posted where it is now, and the addresses this Session
+        started with are all it dials. The lookup is a task, as the
         dial is: the tick that starts it does not wait for it.
 
         Args:
@@ -879,7 +880,9 @@ class Session:
         self.addresses = mine
         log.session(f"{self!r} addresses of the peer refreshed from the root server: "
                     f"{len(mine)}, {len(fresh)} new", sub=self._sub)
-        if self._dial_task is None and self._reconnect_substep == "redial":
+        if self.state == SessionState.CONNECTING:
+            self._next_dial_at = now
+        elif self._dial_task is None and self._reconnect_substep == "redial":
             self._next_redial_at = now
 
     async def _on_dial_done_connecting(self, peer_id: str | None, through_relay: bool, now: float) \
@@ -920,6 +923,7 @@ class Session:
             An empty list while attempts are left, otherwise the FAILED event.
         """
         if self._dial_attempts < self._max_dial_attempts:
+            self._lookup_due = True
             delay = min(
                 random.uniform(0, _RETRY_BASE_S * (2 ** (self._dial_attempts - 1))),
                 _RETRY_CAP_S,

@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from unaiverse.custom import Custom
 from unaiverse.networking.node.connpool import (
     NodeConn, SessionInbound,
 )
@@ -31,6 +32,7 @@ class _FakeP2P:
 
     def __init__(self, batch):
         self._batch = batch
+        self.in_handshake = set()
 
     def pop_messages(self):
         return self._batch
@@ -57,9 +59,11 @@ def pools_with_one_p2p():
     )
     pools.set_session_managers(
         SimpleNamespace(p2p=fake_p2p, p2p_name=NodeConn.P2P_PUBLIC,
-                        get_messages=fake_p2p.get_messages, log_sub=fake_p2p.log_sub),
+                        get_messages=fake_p2p.get_messages, log_sub=fake_p2p.log_sub,
+                        is_handshake_in_flight=lambda peer_id: peer_id in fake_p2p.in_handshake),
         SimpleNamespace(p2p=world_p2p, p2p_name=NodeConn.P2P_WORLD,
-                        get_messages=world_p2p.get_messages, log_sub=world_p2p.log_sub),
+                        get_messages=world_p2p.get_messages, log_sub=world_p2p.log_sub,
+                        is_handshake_in_flight=lambda peer_id: peer_id in world_p2p.in_handshake),
     )
     return pools, fake_p2p
 
@@ -157,6 +161,62 @@ def test_chat_message_still_uses_legacy_path(pools_with_one_p2p, monkeypatch):
     assert len(chat) == 1
     assert chat[0] is fake_msg
     assert chat[0].piggyback.startswith("node-xyz")
+
+
+def test_a_message_that_comes_before_the_end_of_the_handshake_waits_for_it(pools_with_one_p2p, monkeypatch):
+    """The agent does not know the peer yet and would throw the message away: it is given when the handshake is over,
+    before the newer ones. What is published on a topic does not wait."""
+    pools, fake = pools_with_one_p2p
+    pools.peer_id_to_pool_name["alice"] = NodeConn.P2P_PUBLIC
+
+    async def _verify(token, sender):
+        return "node-alice", None
+    monkeypatch.setattr(pools, "verify_token", _verify)
+
+    def _batch(channel, text):
+        msg = Msg(sender="alice", content=text, channel=channel, content_type=Msg.MISC, piggyback="jwt0")
+        return [{"from": "alice", "data": msg.to_bytes(), "protocol": ""}]
+
+    def _received():
+        chat, _ = _run(pools.get_messages(p2p_name=NodeConn.P2P_PUBLIC))
+        fake._batch = []
+        return [msg.content for msg in chat]
+
+    fake.in_handshake.add("alice")
+    fake._batch = _batch("alice::dm:me-misc", "early") + _batch("alice::ps:news", "published")
+    assert _received() == ["published"]
+    assert _received() == []
+
+    fake.in_handshake.clear()
+    fake._batch = _batch("alice::dm:me-misc", "newer")
+    assert _received() == ["early", "newer"]
+    assert _received() == []
+
+
+def test_a_peer_in_its_handshake_cannot_push_out_the_messages_of_another(pools_with_one_p2p, monkeypatch):
+    """The bound on what waits is of each peer. Past it the new messages are dropped and the first ones stay."""
+    pools, fake = pools_with_one_p2p
+
+    async def _verify(token, sender):
+        return f"node-{sender}", None
+    monkeypatch.setattr(pools, "verify_token", _verify)
+
+    def _batch(sender, n):
+        msgs = [Msg(sender=sender, content=f"{sender}-{i}", channel=f"{sender}::dm:me-misc", content_type=Msg.MISC,
+                    piggyback="jwt0") for i in range(n)]
+        return [{"from": sender, "data": msg.to_bytes(), "protocol": ""} for msg in msgs]
+
+    for peer in ("alice", "bob"):
+        pools.peer_id_to_pool_name[peer] = NodeConn.P2P_PUBLIC
+        fake.in_handshake.add(peer)
+    bound = Custom.DEFERRED_MSGS_MAX_PER_PEER
+    fake._batch = _batch("alice", 1) + _batch("bob", bound + 10)
+    _run(pools.get_messages(p2p_name=NodeConn.P2P_PUBLIC))
+
+    fake._batch = []
+    fake.in_handshake.clear()
+    chat, _ = _run(pools.get_messages(p2p_name=NodeConn.P2P_PUBLIC))
+    assert [msg.content for msg in chat] == ["alice-0"] + [f"bob-{i}" for i in range(bound)]
 
 
 @pytest.mark.parametrize("sender, channel, accepted", [
