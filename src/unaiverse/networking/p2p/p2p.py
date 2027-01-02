@@ -111,6 +111,7 @@ class P2P:
     supports_file_stream = False  # True when Go streams FILE data from disk (file messages; Phase 6.5)
     accepts_file_stream = False  # True when this node also takes them (Custom.ACCEPT_FILES): CAP_FILE_STREAM
     supports_stop_sending = False  # True when Go stops one message its receiver no longer wants: CAP_STOP_SENDING
+    supports_compressed_session = True  # send_session can compress: CAP_COMPRESSED_SESSION
     _initialize_lock = threading.Lock()
     _instance_ids = [False, ] * _MAX_INSTANCES
     _instance_lock = threading.Lock()
@@ -1080,7 +1081,7 @@ class P2P:
             return False
         return True
 
-    async def send_session(self, peer_id: str, protocol_id: str, sess_msg: SessMsg) -> bool:
+    async def send_session(self, peer_id: str, protocol_id: str, sess_msg: SessMsg, compress: bool = False) -> bool:
         """Serialize `sess_msg` via its own `to_bytes()` and open a fresh outbound
         stream on `protocol_id` to `peer_id`, writing one length-prefixed payload and
         closing the stream. Returns True when the payload was ACCEPTED by the local
@@ -1090,11 +1091,12 @@ class P2P:
         frame. End-to-end confirmation is the Session protocol's own ACKs (async).
 
         The Session FSM passes a `SessMsg` value object (not bytes), so this method
-        stays protobuf-free: it just calls `.to_bytes()` on whatever it receives. The
+        stays protobuf-free: it just calls `.to_bytes()` on whatever it receives, which
+        compresses a long message when `compress` is True (the peer must read it). The
         Go call runs off the event loop, same as `send`.
         """
         try:
-            payload = sess_msg.to_bytes()
+            payload = sess_msg.to_bytes(compress)
         except Exception as e:
             logger.error(f"send_session(...{peer_id[-5:]}, {protocol_id}) encode failed: {e}")
             return False

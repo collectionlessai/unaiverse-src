@@ -13,8 +13,10 @@
                  Main Developers:    Stefano Melacci (Project Leader), Christian Di Maio, Tommaso Guidi
 """
 import json
+import zlib
 from typing import Any
 from collections import namedtuple
+from unaiverse.custom import Custom
 from dataclasses import dataclass, field
 
 
@@ -31,6 +33,12 @@ SESSION_CONTROL_PROTOCOL = "/unaiverse/session/control/1.0.0"
 CAP_CHUNKED_FRAMES = 1 << 0  # Chat messages larger than the chunk size, as chunked frames on the same stream
 CAP_FILE_STREAM = 1 << 1  # FILE data streamed from disk in chunks
 CAP_STOP_SENDING = 1 << 2  # Takes STOP_SENDING: stops sending a large message that its receiver no longer wants
+CAP_COMPRESSED_SESSION = 1 << 3  # Reads the Session messages that are compressed
+
+# A compressed Session message is this tag (no kind has it) and the zlib of the usual bytes. The short ones stay as they
+# are: they would not get shorter
+_COMPRESSED_TAG = 0x7F
+_COMPRESS_FROM_BYTES = 512
 
 SESSION_PROTOCOL_IDS = frozenset({
     SESSION_HELLO_PROTOCOL,
@@ -171,11 +179,15 @@ class SessMsg:
     # module top) so importing SessMsg stays protobuf-free — the FSM constructs and
     # reads SessMsg but never serializes, so these run only in the CPython conn layer
     # and protobuf never reaches the Pyodide import graph.
-    def to_bytes(self) -> bytes:
+    def to_bytes(self, compress: bool = False) -> bytes:
         """Serializes the message to ``[1-byte kind tag] || payload`` wire bytes.
 
         The payload is protobuf for the handshake messages and a small JSON envelope for the
         liveness/resume control messages (which carry no protobuf at all).
+
+        Args:
+            compress: Whether to compress a long message: only for a peer that said CAP_COMPRESSED_SESSION
+                (default: False).
 
         Returns:
             The wire bytes of the message.
@@ -183,6 +195,12 @@ class SessMsg:
         Raises:
             ValueError: If the kind of the message is unknown.
         """
+        if compress:
+            payload = self.to_bytes()
+            if len(payload) < _COMPRESS_FROM_BYTES:
+                return payload
+            return bytes([_COMPRESSED_TAG]) + zlib.compress(payload)
+
         json_tag = _JSON_KIND_TO_TAG.get(self.kind)
         if json_tag is not None:
             spec = _JSON_KIND_FIELDS[self.kind]
@@ -222,10 +240,17 @@ class SessMsg:
             The decoded message.
 
         Raises:
-            ValueError: If the payload is empty or its kind tag is unknown.
+            ValueError: If the payload is empty, its kind tag is unknown, or it is compressed and cut or too large.
         """
         if not payload:
             raise ValueError("SessMsg.from_bytes: empty payload")
+        if payload[0] == _COMPRESSED_TAG:
+
+            # A few bytes could unpack to a huge message: never beyond what an uncompressed one can be
+            unpacker = zlib.decompressobj()
+            payload = unpacker.decompress(payload[1:], Custom.LEGACY_MAX_MESSAGE_SIZE)
+            if not unpacker.eof:
+                raise ValueError(f"SessMsg.from_bytes: compressed message cut or too large on {protocol_id}")
         json_kind = _JSON_TAG_TO_KIND.get(payload[0])
         if json_kind is not None:
             spec = _JSON_KIND_FIELDS[json_kind]
