@@ -15,6 +15,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unsafe"
@@ -486,6 +487,10 @@ func CreateNode(
 	if useWebRTC {
 		addrsFactory = libp2pwebrtc.AddrsFactory(addrsFactory)
 		dialRanker = libp2pwebrtc.DialRanker(dialRanker)
+	}
+	// Not when the node listens on chosen addresses only: the others would lead nowhere
+	if len(cfg.ListenIPs) == 0 || slices.Contains(cfg.ListenIPs, "0.0.0.0") {
+		addrsFactory = withOwnAddrs(addrsFactory)
 	}
 	options = append(options, libp2p.AddrsFactory(addrsFactory))
 	// Every option of the swarm goes in this call: a second SwarmOpts would replace it with no error.
