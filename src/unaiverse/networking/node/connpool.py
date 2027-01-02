@@ -47,7 +47,7 @@ WorldMembership = namedtuple(
 # Dial budget of the world-join redeemer: a single attempt (one p2p.connect already
 # spans every address in parallel; multi-attempt retries belong to the rejoin
 # watchdog, which re-arms with a FRESH grant) bounded by the grant window. The floor
-# lets a nearly-expired grant still dial (expiry is only checked at grant receipt,
+# lets a nearly-expired grant still dial (the joiner never refuses one for its expiry,
 # and the host-side pre-admission outlives it); the ceiling covers one full dial
 # timeout plus margin, so a wedged dial fails while a watchdog retry is still cheap.
 _WORLD_DIAL_MIN_BUDGET_S = 15.0

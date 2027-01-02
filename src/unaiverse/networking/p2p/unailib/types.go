@@ -104,6 +104,12 @@ const IdentifyRetryInterval = 15 * time.Second
 // PeerConnectionTimeout is the timeout for a single outbound connection attempt to a peer.
 const PeerConnectionTimeout = 30 * time.Second
 
+// ReachabilityWait is how long a node that starts waits to know whether it can be reached from
+// outside. A yes comes within a few seconds. A no takes 17: the peer that is asked tries to call
+// back for 15 (AutoNAT) before it gives up. The node goes on as private meanwhile, and takes the
+// answer when it comes.
+const ReachabilityWait = 5 * time.Second
+
 // ProbeDialTimeout is the timeout for one boot-time dial to a reachability probe peer.
 // Probe peers are project infrastructure on good links, so a dial that takes longer
 // than this is effectively down and the verdict should not wait for it.

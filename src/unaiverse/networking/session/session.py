@@ -21,6 +21,7 @@ from enum import Enum
 from unaiverse.utils.logger import log
 from dataclasses import dataclass, field
 from typing import Any, Callable, Awaitable, TYPE_CHECKING
+from unaiverse.networking.session.sess_msg import CAP_COMPRESSED_SESSION
 from unaiverse.networking.session.sess_msg import GRACEFUL_SHUTDOWN, SESSION_UNKNOWN, TOKEN_EXPIRED
 from unaiverse.networking.session.sess_msg import OK, VERSION_UNSUPPORTED, NOT_AUTHORIZED, LOCAL_ERROR
 from unaiverse.networking.session.sess_msg import CAP_CHUNKED_FRAMES, CAP_FILE_STREAM, CAP_STOP_SENDING
@@ -1518,9 +1519,6 @@ class Session:
         grant_id = grant.get("grant_id") or b""
         if not grant_id:
             return [self._fail("world_grant_missing_id")]
-        expiry = int(grant.get("expiry_unix_ms", 0))
-        if expiry < int(time.time() * 1000):
-            return [self._fail("world_grant_expired")]
 
         # The grant brings the profile of the world again: the node-id must be the attested one here too
         try:
@@ -1533,7 +1531,10 @@ class Session:
         # token-authenticated, so the joiner trusts the grant without verifying a
         # host signature; the world Session re-verifies tokens on its own handshake.
         self.grant_id = bytes(grant_id)
-        self.grant_expiry_unix_ms = expiry
+
+        # Not checked here: it is the time of the host, and the clock of this computer may be another one. The host
+        # itself drops who comes too late (see sweep_world_preadmissions).
+        self.grant_expiry_unix_ms = int(grant.get("expiry_unix_ms", 0))
 
         # No WORLD_GRANT_ACK is sent: nothing ever consumed it (the host parks in
         # AWAITING_HANDOFF waiting the joiner's GOAWAY, and a stray ack would just hit
@@ -2063,12 +2064,14 @@ class Session:
         CAP_FILE_STREAM says that this end takes file messages (it can, and Custom.ACCEPT_FILES says it does).
 
         CAP_STOP_SENDING says that this end stops sending a message when its receiver asks (STOP_SENDING).
+        CAP_COMPRESSED_SESSION says that this end reads and writes compressed Session messages.
 
         Returns:
             The CAP_* bits.
         """
         caps = CAP_CHUNKED_FRAMES if getattr(self.p2p, "supports_chunked_frames", False) else 0
         caps |= CAP_FILE_STREAM if getattr(self.p2p, "accepts_file_stream", False) else 0
+        caps |= CAP_COMPRESSED_SESSION if getattr(self.p2p, "supports_compressed_session", False) else 0
         return caps | (CAP_STOP_SENDING if getattr(self.p2p, "supports_stop_sending", False) else 0)
 
     async def _send_payload(self, protocol_id: str, msg: SessMsg) -> bool:
@@ -2081,8 +2084,10 @@ class Session:
         Returns:
             Whether the transport accepted the message.
         """
+        both_compress = self._local_capabilities() & self.peer_capabilities & CAP_COMPRESSED_SESSION
         return await self.p2p.send_session(
             peer_id=self.peer_id,
             protocol_id=protocol_id,
             sess_msg=msg,
+            **({"compress": True} if both_compress else {}),  # A transport that does not compress has no such option
         )

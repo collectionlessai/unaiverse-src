@@ -15,6 +15,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unsafe"
@@ -487,6 +488,10 @@ func CreateNode(
 		addrsFactory = libp2pwebrtc.AddrsFactory(addrsFactory)
 		dialRanker = libp2pwebrtc.DialRanker(dialRanker)
 	}
+	// Not when the node listens on chosen addresses only: the others would lead nowhere
+	if len(cfg.ListenIPs) == 0 || slices.Contains(cfg.ListenIPs, "0.0.0.0") {
+		addrsFactory = withOwnAddrs(addrsFactory)
+	}
 	options = append(options, libp2p.AddrsFactory(addrsFactory))
 	// Every option of the swarm goes in this call: a second SwarmOpts would replace it with no error.
 	options = append(options, libp2p.SwarmOpts(swarm.WithDialRanker(dialRanker)))
@@ -650,7 +655,12 @@ func CreateNode(
 		probesDown := make(chan struct{})
 		go connectProbePeers(ni, probesDown)
 
-		timeoutCtx, timeoutCancel := context.WithTimeout(ni.ctx, PeerConnectionTimeout)
+		// A world tells the others whether it is a relay once, when it starts: it waits for the answer
+		wait := ReachabilityWait
+		if cfg.Relay.EnableService {
+			wait = PeerConnectionTimeout
+		}
+		timeoutCtx, timeoutCancel := context.WithTimeout(ni.ctx, wait)
 		defer timeoutCancel()
 		logger.Debugf("[GO] ⏳ Instance %d: Waiting for reachability update.", instanceIndex)
 
@@ -672,7 +682,7 @@ func CreateNode(
 				break WAIT_LOOP
 
 			case <-timeoutCtx.Done():
-				logger.Warnf("[GO] ⚠️ Instance %d: Timeout. Proceeding with best effort. (Public: %t)", instanceIndex, isPublic)
+				logger.Infof("[GO] ⏳ Instance %d: No reachability verdict yet. Proceeding as private.", instanceIndex)
 				break WAIT_LOOP
 
 			// 4. Node Shutdown
