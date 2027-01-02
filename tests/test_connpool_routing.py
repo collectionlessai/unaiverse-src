@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from unaiverse.custom import Custom
 from unaiverse.networking.node.connpool import (
     NodeConn, SessionInbound,
 )
@@ -190,6 +191,32 @@ def test_a_message_that_comes_before_the_end_of_the_handshake_waits_for_it(pools
     fake._batch = _batch("alice::dm:me-misc", "newer")
     assert _received() == ["early", "newer"]
     assert _received() == []
+
+
+def test_a_peer_in_its_handshake_cannot_push_out_the_messages_of_another(pools_with_one_p2p, monkeypatch):
+    """The bound on what waits is of each peer. Past it the new messages are dropped and the first ones stay."""
+    pools, fake = pools_with_one_p2p
+
+    async def _verify(token, sender):
+        return f"node-{sender}", None
+    monkeypatch.setattr(pools, "verify_token", _verify)
+
+    def _batch(sender, n):
+        msgs = [Msg(sender=sender, content=f"{sender}-{i}", channel=f"{sender}::dm:me-misc", content_type=Msg.MISC,
+                    piggyback="jwt0") for i in range(n)]
+        return [{"from": sender, "data": msg.to_bytes(), "protocol": ""} for msg in msgs]
+
+    for peer in ("alice", "bob"):
+        pools.peer_id_to_pool_name[peer] = NodeConn.P2P_PUBLIC
+        fake.in_handshake.add(peer)
+    bound = Custom.DEFERRED_MSGS_MAX_PER_PEER
+    fake._batch = _batch("alice", 1) + _batch("bob", bound + 10)
+    _run(pools.get_messages(p2p_name=NodeConn.P2P_PUBLIC))
+
+    fake._batch = []
+    fake.in_handshake.clear()
+    chat, _ = _run(pools.get_messages(p2p_name=NodeConn.P2P_PUBLIC))
+    assert [msg.content for msg in chat] == ["alice-0"] + [f"bob-{i}" for i in range(bound)]
 
 
 @pytest.mark.parametrize("sender, channel, accepted", [

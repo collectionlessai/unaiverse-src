@@ -727,10 +727,20 @@ class NodeConn:
 
         # What a peer sends before its first handshake is over waits for the end of it: the agent does not know the peer
         # yet, and would throw the message away. It happens to who comes back (a page loaded again, a node started
-        # again) while the other side still has a message for it: that message arrives together with the handshake
+        # again) while the other side still has a message for it: that message arrives together with the handshake.
+        # Nobody has proved yet who these senders are: each has its own bound, so that one cannot push out the messages
+        # of another, and there is one for the bytes of all
         early = []
+        early_count, early_bytes = {}, 0
         for msg_obj in [*self._early_messages.pop((p2p_name, kind), []), *chat_messages]:  # In a browser: a JS array
             if not DataProps.is_pubsub_from_net_hash(msg_obj.channel) and sm.is_handshake_in_flight(msg_obj.sender):
+                count, size = early_count.get(msg_obj.sender, 0) + 1, getattr(msg_obj, "wire_size", 0)
+                if count > Custom.DEFERRED_MSGS_MAX_PER_PEER or early_bytes + size > Custom.DEFERRED_MSGS_MAX_BYTES:
+                    log.error(f"Too many messages from {msg_obj.sender} before the end of its handshake: "
+                              f"{msg_obj.content_type} dropped", sub=sm.log_sub)
+                    continue
+                early_count[msg_obj.sender] = count
+                early_bytes += size
                 early.append(msg_obj)
                 continue
 
@@ -765,7 +775,7 @@ class NodeConn:
                               sub=sm.log_sub)
 
         if early:
-            self._early_messages[(p2p_name, kind)] = early[-Custom.DEFERRED_MSGS_MAX_PER_PEER:]
+            self._early_messages[(p2p_name, kind)] = early
         return processed_messages, session_messages
 
     def passed_time_since_last_communication(self) -> float:
