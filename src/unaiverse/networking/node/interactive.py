@@ -176,7 +176,7 @@ class InteractiveMode:
                     filename = f"{net_hash.replace(':', '_')}.{name}.png"
                     img.save(filename)
                     log.user(f"\n🖼️ [{owner_account}/{agent_name}.{group}.{name}]\n   "
-                             f"｜Saved image to {filename})")
+                             f"｜Saved image to {filename}")
                 elif stream_obj.props.is_file() and data.path is not None:
 
                     # The network already saved it (a file that travelled inside the message has no path)
